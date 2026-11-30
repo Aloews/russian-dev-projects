@@ -487,12 +487,16 @@ p{color:var(--muted)}
         self.assertIn('aria-label="Workspace details"', normalized)
         self.assertTrue(agent.validate_hub_html(normalized))
 
-    def test_extract_hub_html_rejects_scripts_and_external_resources(self):
+    def test_extract_hub_html_rejects_scripts_event_handlers_and_external_resources(self):
         base = self._valid_hub_html()
         with self.assertRaisesRegex(ValueError, "prohibited"):
             agent.extract_hub_html(json.dumps({"html": base.replace("<main", "<script></script><main")}))
+        with self.assertRaisesRegex(ValueError, "inline event handlers"):
+            agent.extract_hub_html(json.dumps({"html": base.replace("<main", '<main onmouseover="alert(1)"')}))
         with self.assertRaisesRegex(ValueError, "external resources"):
             agent.extract_hub_html(json.dumps({"html": base.replace("<main", '<main><a href="https://example.com">x</a>')}))
+        with self.assertRaisesRegex(ValueError, "import external resources"):
+            agent.extract_hub_html(json.dumps({"html": base.replace("</style>", "@import url(https://example.com/theme.css);</style>")}))
 
     def test_build_hub_page_patch_inserts_handler_route_and_test_once(self):
         html = self._valid_hub_html()
