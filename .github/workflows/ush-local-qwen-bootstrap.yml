@@ -111,7 +111,7 @@ jobs:
           git -C target apply "$patch"
           git -C target diff --check
 
-          mapfile -t changed < <(git -C target diff --name-only)
+          mapfile -t changed < <({ git -C target diff --name-only; git -C target ls-files --others --exclude-standard; } | sort -u)
           count="${#changed[@]}"
           (( count >= 1 && count <= 6 )) || { echo "Expected 1-6 changed files; got $count." >&2; exit 2; }
           for path in "${changed[@]}"; do
