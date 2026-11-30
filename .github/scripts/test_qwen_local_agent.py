@@ -424,5 +424,53 @@ class QwenEditSafetyTests(unittest.TestCase):
                 agent.ROOT = previous_root
 
 
+
+    def test_extract_hub_html_requires_markers_and_truthful_accessible_document(self):
+        html = """BEGIN_HTML
+<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><style>:focus-visible{outline:2px solid #5366d9}@media(max-width:700px){main{display:block}}</style></head><body><nav aria-label="Workspace">Overview</nav><main><h1>Universal Service Hub</h1><h2>Development Center</h2><p>This workspace is not connected to live data yet</p></main></body></html>
+END_HTML"""
+        extracted = agent.extract_hub_html(html)
+        self.assertIn("Universal Service Hub", extracted)
+        self.assertTrue(extracted.lower().startswith("<!doctype html"))
+
+    def test_extract_hub_html_rejects_scripts_external_resources_and_unmarked_output(self):
+        base = """<!doctype html><html lang="en"><head><style>:focus-visible{}@media(max-width:700px){}</style></head><body><main aria-label="Workspace"><h1>Universal Service Hub</h1><h2>Development Center</h2><p>This workspace is not connected to live data yet</p></main></body></html>"""
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            agent.extract_hub_html(base)
+        with self.assertRaisesRegex(ValueError, "prohibited"):
+            agent.extract_hub_html("BEGIN_HTML" + base.replace("<main", "<script></script><main") + "END_HTML")
+        with self.assertRaisesRegex(ValueError, "external resources"):
+            agent.extract_hub_html("BEGIN_HTML" + base.replace("<main", '<main><a href="https://example.com">x</a>') + "END_HTML")
+
+    def test_build_hub_page_patch_inserts_handler_route_and_test_once(self):
+        html = """<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><style>:focus-visible{outline:2px solid #5366d9}@media(max-width:700px){main{display:block}}</style></head><body><nav aria-label="Workspace">Overview</nav><main><h1>Universal Service Hub</h1><h2>Development Center</h2><p>This workspace is not connected to live data yet</p></main></body></html>"""
+        source = (
+            "async fn healthz() -> Json<Value> { Json(json!({\\"status\\":\\"ok\\"})) }\\n"
+            "fn routes() {\\n        .route(\\"/healthz\\", get(healthz))\\n    }\\n"
+            "#[cfg(test)]\\nmod tests {\\n    use super::*;\\n\\n"
+            "    #[test]\\n    fn bearer_parser_accepts_only_long_bearer_tokens() {\\n    }\\n}\\n"
+        )
+        updated = agent.build_hub_page_patch(source, html)
+        self.assertEqual(updated.count("async fn index()"), 1)
+        self.assertEqual(updated.count('.route("/", get(index))'), 1)
+        self.assertEqual(updated.count("root_page_has_truthful_development_shell"), 1)
+        self.assertLess(updated.index("async fn index()"), updated.index("async fn healthz()"))
+        self.assertLess(updated.index('.route("/", get(index))'), updated.index('.route("/healthz"'))
+        self.assertIn("This workspace is not connected to live data yet", updated)
+
+    def test_build_hub_page_patch_rejects_ambiguous_or_missing_anchors(self):
+        html = """<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><style>:focus-visible{outline:2px solid #5366d9}@media(max-width:700px){main{display:block}}</style></head><body><main aria-label="Workspace"><h1>Universal Service Hub</h1><h2>Development Center</h2><p>This workspace is not connected to live data yet</p></main></body></html>"""
+        source = (
+            "async fn healthz() -> Json<Value> { Json(json!({\\"status\\":\\"ok\\"})) }\\n"
+            "fn routes() {\\n        .route(\\"/healthz\\", get(healthz))\\n    }\\n"
+            "#[cfg(test)]\\nmod tests {\\n    use super::*;\\n\\n"
+            "    #[test]\\n    fn bearer_parser_accepts_only_long_bearer_tokens() {\\n    }\\n}\\n"
+        )
+        with self.assertRaisesRegex(ValueError, "route insertion point"):
+            agent.build_hub_page_patch(source.replace('.route("/healthz", get(healthz))', '.route("/healthz", get(healthz))\\n        .route("/healthz", get(healthz))'), html)
+        with self.assertRaisesRegex(ValueError, "test module insertion anchor"):
+            agent.build_hub_page_patch(source.replace("    #[test]\\n    fn bearer_parser", "    #[test]\\n    fn other_test\\n    fn bearer_parser"), html)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,14 @@ inputs:
     description: Require before/after fields for safe edits to existing files
     required: false
     default: "false"
+  task_mode:
+    description: Local agent task mode
+    required: false
+    default: json_edits
+  num_ctx:
+    description: Ollama context length
+    required: false
+    default: "8192"
   review_path:
     description: Relative path for the model self-check artifact
     required: false
@@ -95,8 +103,9 @@ runs:
         OBJECTIVE: ${{ inputs.objective }}
         ALLOWED_PREFIXES: ${{ inputs.allowed_prefixes }}
         OLLAMA_MODEL: ${{ inputs.model }}
-        OLLAMA_NUM_CTX: "8192"
+        OLLAMA_NUM_CTX: ${{ inputs.num_ctx }}
         QWEN_REQUIRE_EXACT_CONTEXT: ${{ inputs.require_exact_context }}
+        QWEN_TASK_MODE: ${{ inputs.task_mode }}
         CAVEMAN_SKILL_PATH: ${{ runner.temp }}/caveman/skills/caveman/SKILL.md
         REALITY_FIRST_SKILL_PATH: ${{ runner.temp }}/reality-first-business.md
         PRODUCT_FACTORY_CONTRACT_PATH: ${{ runner.temp }}/product-factory-agent-contract.md

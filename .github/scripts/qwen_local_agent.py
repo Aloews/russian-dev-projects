@@ -434,12 +434,202 @@ def write_self_check(task, review_text, tracked):
     return relative
 
 
+def extract_hub_html(answer):
+    """Extract one bounded HTML document from a local-model response."""
+    if not isinstance(answer, str) or answer.count("BEGIN_HTML") != 1 or answer.count("END_HTML") != 1:
+        raise ValueError("Qwen must return exactly one BEGIN_HTML/END_HTML document")
+    start = answer.index("BEGIN_HTML") + len("BEGIN_HTML")
+    end = answer.index("END_HTML")
+    if end <= start:
+        raise ValueError("Qwen HTML markers are reversed")
+    html = answer[start:end].strip()
+    if html.startswith(chr(96) * 3) or chr(96) * 3 in html:
+        raise ValueError("Qwen returned Markdown fences instead of raw HTML")
+    validate_hub_html(html)
+    return html
+
+
+def validate_hub_html(html):
+    """Validate a static, accessible, data-honest shell before embedding it."""
+    if not isinstance(html, str) or not 800 <= len(html) <= 10000:
+        raise ValueError("generated HTML must contain 800–10000 characters")
+    lower = html.lower()
+    required = (
+        "<!doctype html", "<html", "<head", "<body", "</html>",
+        "universal service hub", "development center",
+        "this workspace is not connected to live data yet",
+        "@media", ":focus-visible", "aria-",
+    )
+    missing = [item for item in required if item not in lower]
+    if missing:
+        raise ValueError("generated HTML is missing required structure or honest empty-state content: " + ", ".join(missing))
+    forbidden = (
+        "<script", "<iframe", "<form", "<input", "<button", "<video", "<audio", "<object",
+        "javascript:", "onclick=", "onload=", "onerror=", "fetch(", "xmlhttprequest",
+    )
+    found = [item for item in forbidden if item in lower]
+    if found:
+        raise ValueError("generated HTML contains a prohibited active or external control: " + ", ".join(found))
+    if re.search(r"""(?:href|src)\s*=\s*["']\s*(?:https?:)?//""", html, re.IGNORECASE):
+        raise ValueError("generated HTML must not load external resources")
+    if re.search(r"""url\s*\(\s*["']?\s*(?:https?:)?//""", html, re.IGNORECASE):
+        raise ValueError("generated CSS must not load external resources")
+    if "\x00" in html:
+        raise ValueError("generated HTML contains an invalid payload")
+    return True
+
+
+def build_hub_page_patch(source, html):
+    """Compose the reviewed HTML into one exact, deterministic Rust source patch."""
+    validate_hub_html(html)
+    handler_anchor = "async fn healthz() -> Json<Value> {"
+    route_anchor = '        .route("/healthz", get(healthz))'
+    test_before = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n"
+    test_after = "    #[test]\n    fn bearer_parser_accepts_only_long_bearer_tokens() {"
+    if source.count(handler_anchor) != 1:
+        raise ValueError("the health handler insertion anchor must occur exactly once")
+    if source.count(route_anchor) != 1 or '.route("/", get(index))' in source:
+        raise ValueError("the root route insertion point is missing, duplicated or already implemented")
+    test_anchor = test_before + test_after
+    if source.count(test_anchor) != 1:
+        raise ValueError("the Rust test module insertion anchor must occur exactly once")
+    if "async fn index()" in source or "root_page_has_truthful_development_shell" in source:
+        raise ValueError("the Hub root page or regression test already exists")
+    hashes = "###"
+    while '"' + hashes in html and len(hashes) < 12:
+        hashes += "#"
+    if '"' + hashes in html:
+        raise ValueError("generated HTML cannot be embedded safely in a Rust raw string")
+    raw_html = "r" + hashes + '"' + html + '"' + hashes
+    handler = (
+        "async fn index() -> axum::response::Html<&'static str> {\n"
+        "    axum::response::Html(" + raw_html + ")\n"
+        "}\n\n"
+    )
+    updated = source.replace(handler_anchor, handler + handler_anchor, 1)
+    updated = updated.replace(
+        route_anchor,
+        '        .route("/", get(index))\n' + route_anchor,
+        1,
+    )
+    test = (
+        "    #[tokio::test]\n"
+        "    async fn root_page_has_truthful_development_shell() {\n"
+        "        let response = index().await;\n"
+        "        assert!(response.0.contains(\"Universal Service Hub\"));\n"
+        "        assert!(response.0.contains(\"Development Center\"));\n"
+        "        assert!(response.0.contains(\"This workspace is not connected to live data yet\"));\n"
+        "    }\n\n"
+    )
+    updated = updated.replace(test_anchor, test_before + test + test_after, 1)
+    if updated.count('.route("/", get(index))') != 1:
+        raise ValueError("generated root route failed its uniqueness check")
+    if updated.count("async fn root_page_has_truthful_development_shell()") != 1:
+        raise ValueError("root page regression test failed its uniqueness check")
+    return updated
+
+
+def run_hub_html_shell(task, tracked):
+    """Generate only HTML with local Qwen; compose Rust route and test deterministically."""
+    source_path = "universal-service-hub/src/main.rs"
+    if source_path not in tracked or not allowed(source_path, tracked):
+        print("::error::Hub Rust source is not tracked or is outside the allowlist.")
+        return 2
+    source_file = ROOT / source_path
+    try:
+        if source_file.is_symlink() or not source_file.is_file() or source_file.stat().st_size > 200000:
+            raise ValueError("Hub Rust source is not a bounded regular file")
+        current_source = source_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ValueError) as exc:
+        print("::error::Cannot read Hub Rust source safely: " + str(exc)[:500])
+        return 2
+
+    system = (
+        "You are a senior product designer creating a premium, accessible static HTML shell for a developer control center. "
+        "Return only one complete English HTML5 document between the exact markers BEGIN_HTML and END_HTML. "
+        "Do not return JSON, Markdown fences, commentary or a Rust diff. "
+        "Use semantic HTML, inline CSS only, responsive layout, restrained premium typography, warm neutral surfaces, subtle indigo accents, a persistent left workspace rail, a top command area, a central Development Center workspace and a contextual right rail. "
+        "Use anchor navigation only. No forms, inputs, buttons, scripts, event handlers, external fonts, external images, external links, fetch calls or fake interactive controls. "
+        "Do not invent projects, users, providers, run counts, notifications, activity, model plans or provider health. "
+        "Show an honest empty state and include this exact sentence: This workspace is not connected to live data yet. "
+        "Include keyboard focus-visible styling, meaningful landmarks and aria labels. "
+        "Keep the document concise, about 450–650 words including CSS, so a small local CPU model can emit it completely. "
+        "The document must include the visible titles Universal Service Hub and Development Center."
+    )
+    user = (
+        "PRODUCT OBJECTIVE:\n" + task + "\n\n"
+        "DESIGN BRIEF:\n"
+        "Create a distinctive but calm, high-quality desktop-first responsive development workspace, not a generic admin dashboard. "
+        "Use concise English labels, clear hierarchy, generous whitespace and an editorial grid. "
+        "Use three navigation anchors: Overview, Projects and Tasks; clearly mark the workspace as an internal development shell. "
+        "The main panel should explain that a live task flow is not connected yet rather than pretending a workflow exists. "
+        "The right panel should explain what will become visible once authenticated task and audit APIs are wired. "
+        "All visible status must be phrased as a limitation or static explanation, never as live runtime state.\n\n"
+        "Output exactly:\nBEGIN_HTML\n<!doctype html>...complete document...\nEND_HTML"
+    )
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    try:
+        print(
+            "Starting local HTML inference: model=" + MODEL
+            + "; context=" + os.environ.get("OLLAMA_NUM_CTX", "4096")
+            + "; output_budget=1100; timeout=900s",
+            flush=True,
+        )
+        answer = ask_ollama(messages, max_predict=1100, timeout_seconds=900)
+        try:
+            html = extract_hub_html(answer)
+        except ValueError as first_error:
+            messages.extend([
+                {"role": "assistant", "content": answer[:6000]},
+                {"role": "user", "content": (
+                    "Your previous output was rejected: " + str(first_error) + ". "
+                    "Return a shorter complete HTML document, without Markdown, between exactly one BEGIN_HTML and END_HTML marker. "
+                    "Preserve the exact honest empty-state sentence. Keep it under 450 words."
+                )},
+            ])
+            answer = ask_ollama(messages, max_predict=800, timeout_seconds=600)
+            html = extract_hub_html(answer)
+        updated_source = build_hub_page_patch(current_source, html)
+        source_file.write_text(updated_source, encoding="utf-8")
+        review = (
+            "The local model generated one static HTML5 document. The runner validated required landmarks, "
+            "the explicit no-live-data sentence, no external resources, no scripts/forms/buttons and bounded size. "
+            "The runner—not the model—inserted the page handler, root route and one Rust regression test using unique exact anchors. "
+            "No tests are claimed as run by inference."
+        )
+        review_path = write_self_check(task, review, tracked)
+    except (TimeoutError, urllib.error.URLError) as exc:
+        print("::error::Local Qwen HTML inference timed out or could not connect: " + type(exc).__name__ + ": " + str(exc)[:500])
+        return 4
+    except (KeyError, ValueError, json.JSONDecodeError, OSError, UnicodeError) as exc:
+        print("::error::Local Qwen HTML candidate rejected: " + type(exc).__name__ + ": " + str(exc)[:1000])
+        return 4
+
+    changed = set(git("diff", "--name-only").stdout.splitlines())
+    changed.update(git("ls-files", "--others", "--exclude-standard").stdout.splitlines())
+    changed.discard(review_path)
+    if changed != {source_path}:
+        print("::error::Hub HTML candidate changed an unexpected path: " + ", ".join(sorted(changed)))
+        return 5
+    check = git("diff", "--check", check=False)
+    if check.returncode:
+        print("::error::Hub HTML candidate failed whitespace validation.")
+        return 6
+    print("Local Qwen HTML candidate accepted for independent verification: " + source_path)
+    return 0
+
+
 def main():
     if not ROOT.is_dir() or not (ROOT / ".git").exists():
         print("::error::Target working tree is missing.")
         return 2
     tracked = git("ls-files").stdout.splitlines()
     task = os.environ.get("OBJECTIVE", "Complete the highest-priority bounded, testable product increment.")
+    if os.environ.get("QWEN_TASK_MODE", "json_edits").strip() == "hub_html_shell":
+        return run_hub_html_shell(task, set(tracked))
     verification = read_text("PRODUCT_FACTORY_VERIFICATION.md")
     if verification:
         task += "\n\nRepair the actual failures listed in PRODUCT_FACTORY_VERIFICATION.md. Preserve all checks."

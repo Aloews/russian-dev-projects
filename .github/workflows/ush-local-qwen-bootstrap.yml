@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 60
     env:
       OBJECTIVE: >-
-        ${{ github.event.inputs.objective || 'Implement one small browser entry slice in universal-service-hub/src/main.rs only, using the exact verified anchors in the workflow input. Insert async fn index() -> axum::response::Html static page before exact after anchor async fn healthz() -> Json<Value> {, with old empty and after exact; never omit the after field. Replace exact route line .route("/healthz", get(healthz)) with .route("/", get(index)) then unchanged healthz. Insert one tokio test into existing tests module using old empty and exact before/after: before must be exactly #[cfg(test)] followed by a newline, mod tests { followed by a newline, four spaces then use super::*; followed by two newlines; after must be exactly four spaces then #[test] followed by a newline and four spaces then fn bearer_parser_accepts_only_long_bearer_tokens() {. The static responsive page uses semantic HTML and inline CSS, and states it does not yet load live workspace data. No fabricated counts, provider status or activity. Preserve every API and auth behavior; no new dependencies, migrations, files or workflow edits.' }}
+        ${{ github.event.inputs.objective || 'Generate one premium, accessible, responsive English HTML document for the Universal Service Hub Development Center. Do not invent project, provider, run or user data. Include a truthful empty state and no-live-data statement. Use only anchor navigation, no forms or inert controls, no scripts and no external resources. The runner will validate the document and compose the Rust handler, route and regression test deterministically.' }}
     permissions:
       contents: read
     steps:
@@ -85,6 +85,8 @@ jobs:
           model: qwen2.5-coder:1.5b-instruct
           allowed_prefixes: universal-service-hub/src;universal-service-hub/tests;universal-service-hub/docs;universal-service-hub/README.md
           require_exact_context: "true"
+          task_mode: hub_html_shell
+          num_ctx: "4096"
           review_path: universal-service-hub/docs/LOCAL_QWEN_SELF_CHECK.md
 
   verify_candidate:
