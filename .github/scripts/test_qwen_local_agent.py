@@ -164,6 +164,25 @@ class QwenEditSafetyTests(unittest.TestCase):
             finally:
                 agent.ROOT = previous_root
 
+    def test_read_context_includes_relevant_late_file_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                source = agent.ROOT / "src/main.rs"
+                source.parent.mkdir(parents=True)
+                lines = [f"// unrelated filler line {index} " + ("x" * 70) + "\\n" for index in range(1, 150)]
+                lines[119] = 'let app = Router::new().route("/", get(index));\\n'
+                lines[124] = '    .route("/healthz", get(healthz));\\n'
+                source.write_text("".join(lines), encoding="utf-8")
+                context = agent.read_context("src/main.rs", {"root", "page"})
+                self.assertIn("Router::new()", context)
+                self.assertIn('.route("/", get(index))', context)
+                self.assertIn('.route("/healthz", get(healthz))', context)
+                self.assertIn("1:", context)
+            finally:
+                agent.ROOT = previous_root
+
     def test_read_context_does_not_follow_symlinked_parent(self):
         with tempfile.TemporaryDirectory() as directory:
             previous_root = agent.ROOT
