@@ -2,6 +2,9 @@ name: Universal Hub local Qwen bootstrap
 run-name: USH local Qwen bootstrap ${{ github.run_number }}
 
 on:
+  push:
+    branches:
+      - bootstrap/ush-local-qwen-20261130
   workflow_dispatch:
     inputs:
       objective:
@@ -30,6 +33,9 @@ jobs:
   local_candidate:
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       github.actor == 'Aloews' &&
+       contains(github.event.head_commit.message, '[USH-QWEN-RUN]')) ||
       (github.event_name == 'issue_comment' &&
        github.actor == 'Aloews' &&
        github.event.issue.number == 45 &&
