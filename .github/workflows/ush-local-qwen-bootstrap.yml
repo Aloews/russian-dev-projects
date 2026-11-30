@@ -6,6 +6,15 @@ on:
     branches:
       - bootstrap/ush-local-qwen-20261130
   workflow_dispatch:
+    inputs:
+      objective:
+        description: Bounded Hub implementation objective
+        required: false
+        type: string
+        default: "Implement a useful, responsive root control-center page in the existing Rust Axum application. Add GET / without changing existing API/auth behavior. Use truthful empty states only; do not invent provider status, counts, plans, activity or connected services. Keep the page self-contained with accessible semantic HTML and responsive CSS. Add an HTTP/router regression test proving GET / returns 200 and existing /healthz and /readyz routes remain available. Preserve security boundaries and do not add dependencies, migrations, secrets or production actions."
+
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
@@ -16,9 +25,17 @@ concurrency:
 
 jobs:
   local_candidate:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issue_comment' &&
+       github.actor == 'Aloews' &&
+       github.event.issue.number == 45 &&
+       github.event.comment.body == '/hub qwen run')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      OBJECTIVE: ${{ github.event.inputs.objective || 'Implement a useful responsive control-center page at GET / in the existing Rust Axum application. Use honest empty states, add an HTTP regression test, and preserve existing API/security behavior. No mock provider state, no made-up metrics, no new dependencies or migrations.' }}
     permissions:
       contents: read
     steps:
@@ -57,26 +74,7 @@ jobs:
         uses: ./factory/.github/actions/product-factory-qwen-agent
         with:
           artifact_name: ush-local-qwen-candidate
-          objective: |
-            Make exactly one minimal source-code edit to resolve the current, independently observed Ruff failure. Do not edit documentation, workflows, action definitions, manifests, migrations, deployment files or any other source file.
-
-            Target file:
-            universal-service-hub/scripts/validate_completion_evidence.py
-
-            CI evidence:
-            Ruff ISC004 at line 193 rejects two adjacent string literals inside a list because they are implicitly concatenated. Preserve the exact message and return type; this is a formatting-only correction with no behavior change.
-
-            Exact current snippet (including indentation):
-                        f"{level} requires a trusted GitHub Actions OIDC receipt verified outside the manifest; "
-                        "local files and self-attested booleans cannot promote verification status"
-
-            Replace only that snippet with:
-                        (
-                            f"{level} requires a trusted GitHub Actions OIDC receipt verified outside the manifest; "
-                            "local files and self-attested booleans cannot promote verification status"
-                        )
-
-            Do not modify the surrounding list, function, validation logic or tests. Return one exact structured edit for the target file. If the unique old snippet does not match the real file exactly, do not guess and do not modify any file.
+          objective: ${{ env.OBJECTIVE }}
 
   verify_candidate:
     needs: local_candidate
