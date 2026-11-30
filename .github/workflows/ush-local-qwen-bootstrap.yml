@@ -1,0 +1,212 @@
+name: Universal Hub local Qwen bootstrap
+run-name: USH local Qwen bootstrap ${{ github.run_number }}
+
+on:
+  push:
+    branches:
+      - bootstrap/ush-local-qwen-20261130
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ush-local-qwen-bootstrap-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  local_candidate:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the workflow and local agent tools
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          ref: ${{ github.ref }}
+          path: factory
+          persist-credentials: false
+
+      - name: Checkout the current Hub baseline
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Record immutable base
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          base="$(git -C target rev-parse HEAD)"
+          printf '%s\n' "$base" > "$RUNNER_TEMP/product-factory-base.sha"
+          printf '%s\n' "$base" > "$RUNNER_TEMP/product-factory-base-branch.sha"
+          echo "Local Qwen candidate base: $base"
+
+      - name: Validate this workflow before execution
+        shell: bash
+        working-directory: factory
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/ush-local-qwen-bootstrap.yml
+
+      - name: Implement the current CI blocker with local Qwen only
+        id: qwen
+        uses: ./factory/.github/actions/product-factory-qwen-agent
+        with:
+          artifact_name: ush-local-qwen-candidate
+          objective: |
+            Make exactly one minimal source-code edit to resolve the current, independently observed Ruff failure. Do not edit documentation, workflows, action definitions, manifests, migrations, deployment files or any other source file.
+
+            Target file:
+            universal-service-hub/scripts/validate_completion_evidence.py
+
+            CI evidence:
+            Ruff ISC004 at line 193 rejects two adjacent string literals inside a list because they are implicitly concatenated. Preserve the exact message and return type; this is a formatting-only correction with no behavior change.
+
+            Exact current snippet (including indentation):
+                        f"{level} requires a trusted GitHub Actions OIDC receipt verified outside the manifest; "
+                        "local files and self-attested booleans cannot promote verification status"
+
+            Replace only that snippet with:
+                        (
+                            f"{level} requires a trusted GitHub Actions OIDC receipt verified outside the manifest; "
+                            "local files and self-attested booleans cannot promote verification status"
+                        )
+
+            Do not modify the surrounding list, function, validation logic or tests. Return one exact structured edit for the target file. If the unique old snippet does not match the real file exactly, do not guess and do not modify any file.
+
+  verify_candidate:
+    needs: local_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the exact source baseline
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the local-model candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ush-local-qwen-candidate
+          path: ${{ runner.temp }}/candidate
+
+      - name: Apply exact patch and run targeted verification
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          patch="$RUNNER_TEMP/candidate/candidate.patch"
+          base="$(cat "$RUNNER_TEMP/candidate/base.sha")"
+          current="$(git -C target rev-parse HEAD)"
+          test "$current" = "$base" || { echo "main moved after Qwen generated its patch; refusing stale candidate." >&2; exit 2; }
+          test -s "$patch"
+          git -C target apply --check "$patch"
+          git -C target apply "$patch"
+          changed="$(git -C target diff --name-only)"
+          expected="universal-service-hub/scripts/validate_completion_evidence.py"
+          test "$changed" = "$expected" || { printf 'Unexpected changed paths:\n%s\n' "$changed" >&2; exit 2; }
+          git -C target diff --check
+
+          python3 -m pip install -e "target/universal-service-hub[dev]"
+          cd target/universal-service-hub
+          ruff check scripts/validate_completion_evidence.py
+          python3 -m py_compile scripts/validate_completion_evidence.py
+          python3 -m unittest discover -s tests -p 'test_completion_evidence.py' -v
+
+          cd "$GITHUB_WORKSPACE/target"
+          git add "$expected"
+          tree="$(git write-tree)"
+          mkdir -p "$RUNNER_TEMP/verified"
+          cp "$patch" "$RUNNER_TEMP/verified/candidate.patch"
+          cp "$RUNNER_TEMP/candidate/base.sha" "$RUNNER_TEMP/verified/base.sha"
+          printf '%s\n' "$tree" > "$RUNNER_TEMP/verified/tree.sha"
+          echo "Verified local-Qwen candidate tree: $tree"
+
+      - name: Preserve the verified candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ush-local-qwen-verified
+          path: ${{ runner.temp }}/verified/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish_candidate:
+    needs: verify_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout source baseline without persisted credentials
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the verified patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ush-local-qwen-verified
+          path: ${{ runner.temp }}/verified
+
+      - name: Publish a draft PR without executing candidate code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          expected="universal-service-hub/scripts/validate_completion_evidence.py"
+          base="$(cat "$RUNNER_TEMP/verified/base.sha")"
+          current="$(git -C target rev-parse HEAD)"
+          test "$current" = "$base" || { echo "main moved after verification; refusing to publish a stale candidate." >&2; exit 2; }
+          git -C target apply --check "$RUNNER_TEMP/verified/candidate.patch"
+          git -C target apply "$RUNNER_TEMP/verified/candidate.patch"
+          changed="$(git -C target diff --name-only)"
+          test "$changed" = "$expected" || { echo "Candidate path set changed after verification." >&2; exit 2; }
+          git -C target add "$expected"
+          tree="$(git -C target write-tree)"
+          expected_tree="$(cat "$RUNNER_TEMP/verified/tree.sha")"
+          test "$tree" = "$expected_tree" || { echo "Published tree differs from the verified tree." >&2; exit 2; }
+
+          branch="agent/ush-local-qwen-ruff-$GITHUB_RUN_ID"
+          git -C target config user.name "github-actions[bot]"
+          git -C target config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C target commit -m "fix(ush): resolve completion-evidence Ruff violation"
+          candidate_sha="$(git -C target rev-parse HEAD)"
+          gh auth setup-git
+          git -C target push origin "HEAD:$branch"
+
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --head "$branch" \
+            --draft \
+            --title "fix(ush): resolve completion-evidence Ruff violation" \
+            --body "$(cat <<EOF
+          ## Local-model code candidate
+
+          - Model: qwen2.5-coder:3b through Ollama on an isolated GitHub-hosted runner.
+          - No Starimg, OpenRouter, Gemini or external LLM inference was used by this workflow.
+          - Target SHA before edit: $base.
+          - Candidate SHA: $candidate_sha.
+          - Changed file: $expected only.
+          - The isolated verification job passed targeted Ruff, Python compilation and the completion-evidence regression tests on the exact candidate tree.
+
+          ## Remaining verification
+
+          The repository's full universal-service-hub-ci workflow must pass on this exact PR head before the candidate can be considered for merge. No merge, deployment, paid action or production-data mutation was performed.
+          EOF
+          )"
