@@ -75,7 +75,7 @@ jobs:
         with:
           artifact_name: ush-local-qwen-candidate
           objective: ${{ env.OBJECTIVE }}
-          allowed_prefixes: universal-service-hub
+          allowed_prefixes: universal-service-hub/src;universal-service-hub/tests;universal-service-hub/docs;universal-service-hub/README.md
 
   verify_candidate:
     needs: local_candidate
@@ -117,7 +117,7 @@ jobs:
           (( count >= 1 && count <= 6 )) || { echo "Expected 1-6 changed files; got $count." >&2; exit 2; }
           for path in "${changed[@]}"; do
             case "$path" in
-              universal-service-hub/src/*|universal-service-hub/tests/*|universal-service-hub/app/*|universal-service-hub/scripts/*|universal-service-hub/docs/*|universal-service-hub/README.md) ;;
+              universal-service-hub/src/*|universal-service-hub/tests/*|universal-service-hub/docs/*|universal-service-hub/README.md) ;;
               *) echo "Candidate path is outside the Hub source/test/documentation allowlist: $path" >&2; exit 2 ;;
             esac
           done
