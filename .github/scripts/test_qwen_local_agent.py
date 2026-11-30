@@ -197,6 +197,7 @@ class QwenEditSafetyTests(unittest.TestCase):
                 (agent.ROOT / "src").mkdir()
                 (agent.ROOT / "src/link").symlink_to(protected, target_is_directory=True)
                 self.assertEqual(agent.read_text("src/link/secret.py"), "")
+                self.assertEqual(agent.read_context("src/link/secret.py", {"secret"}), "")
             finally:
                 agent.ROOT = previous_root
 
