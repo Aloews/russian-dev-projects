@@ -434,31 +434,26 @@ def write_self_check(task, review_text, tracked):
     return relative
 
 
+HUB_HTML_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "html": {"type": "string", "minLength": 800, "maxLength": 10000}
+    },
+    "required": ["html"],
+    "additionalProperties": False,
+}
+
+
 def extract_hub_html(answer):
-    """Extract one complete HTML5 document from a local-model response."""
-    if not isinstance(answer, str) or not answer.strip():
-        raise ValueError("Qwen returned an empty HTML response")
-    if answer.count("BEGIN_HTML") > 1 or answer.count("END_HTML") > 1:
-        raise ValueError("Qwen returned duplicate HTML markers")
-    if "BEGIN_HTML" in answer or "END_HTML" in answer:
-        if answer.count("BEGIN_HTML") != 1 or answer.count("END_HTML") != 1:
-            raise ValueError("Qwen returned an incomplete HTML marker pair")
-        start = answer.index("BEGIN_HTML") + len("BEGIN_HTML")
-        end = answer.index("END_HTML")
-        if end <= start:
-            raise ValueError("Qwen HTML markers are reversed")
-        candidate = answer[start:end]
-    else:
-        lowered = answer.lower()
-        start = lowered.find("<!doctype html")
-        if start < 0:
-            start = lowered.find("<html")
-        end = lowered.rfind("</html>")
-        if start < 0 or end < start:
-            raise ValueError("Qwen response contains no complete HTML5 document")
-        candidate = answer[start:end + len("</html>")]
-    html = candidate.strip()
-    if html.startswith(chr(96) * 3) or chr(96) * 3 in html:
+    """Extract and validate one HTML document from a schema-constrained local-model response."""
+    try:
+        payload = json.loads(answer)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Qwen must return a JSON object with one html string") from exc
+    if not isinstance(payload, dict) or set(payload) != {"html"} or not isinstance(payload["html"], str):
+        raise ValueError("Qwen response must contain only one html string")
+    html = payload["html"].strip()
+    if chr(96) * 3 in html:
         raise ValueError("Qwen returned Markdown fences instead of raw HTML")
     validate_hub_html(html)
     return html
@@ -560,26 +555,27 @@ def run_hub_html_shell(task, tracked):
 
     system = (
         "You are a senior product designer creating a premium, accessible static HTML shell for a developer control center. "
-        "Return only one complete English HTML5 document, beginning with <!doctype html and ending with </html>. "
-        "Do not return JSON, markers, Markdown fences, commentary or a Rust diff. "
+        "Return only a JSON object that exactly matches the supplied JSON Schema. The object has one string property named html. "
+        "The html value must be one complete English HTML5 document, not Markdown, not a Rust diff and not commentary. "
         "Use semantic HTML, inline CSS only, responsive layout, restrained premium typography, warm neutral surfaces, subtle indigo accents, a persistent left workspace rail, a top command area, a central Development Center workspace and a contextual right rail. "
         "Use anchor navigation only. No forms, inputs, buttons, scripts, event handlers, external fonts, external images, external links, fetch calls or fake interactive controls. "
         "Do not invent projects, users, providers, run counts, notifications, activity, model plans or provider health. "
         "Show an honest empty state and include this exact sentence: This workspace is not connected to live data yet. "
         "Include keyboard focus-visible styling, meaningful landmarks and aria labels. "
-        "Keep the document concise, about 450–650 words including CSS, so a small local CPU model can emit it completely. "
+        "Keep the document concise, about 350–500 words including CSS, so a small local CPU model can emit it completely. "
         "The document must include the visible titles Universal Service Hub and Development Center."
     )
     user = (
-        "PRODUCT OBJECTIVE:\n" + task + "\n\n"
-        "DESIGN BRIEF:\n"
+        "PRODUCT OBJECTIVE:\\n" + task + "\\n\\n"
+        "DESIGN BRIEF:\\n"
         "Create a distinctive but calm, high-quality desktop-first responsive development workspace, not a generic admin dashboard. "
         "Use concise English labels, clear hierarchy, generous whitespace and an editorial grid. "
         "Use three navigation anchors: Overview, Projects and Tasks; clearly mark the workspace as an internal development shell. "
         "The main panel should explain that a live task flow is not connected yet rather than pretending a workflow exists. "
         "The right panel should explain what will become visible once authenticated task and audit APIs are wired. "
-        "All visible status must be phrased as a limitation or static explanation, never as live runtime state.\n\n"
-        "Output exactly one raw HTML5 document. Start with <!doctype html> and end with </html>."
+        "All visible status must be phrased as a limitation or static explanation, never as live runtime state.\\n\\n"
+        "Return one JSON object with an html property containing the complete document. "
+        "Do not include markers, code fences or any other keys."
     )
     messages = [
         {"role": "system", "content": system},
@@ -592,19 +588,30 @@ def run_hub_html_shell(task, tracked):
             + "; output_budget=1100; timeout=900s",
             flush=True,
         )
-        answer = ask_ollama(messages, max_predict=1100, timeout_seconds=900)
+        answer = ask_ollama(
+            messages,
+            format_schema=HUB_HTML_SCHEMA,
+            max_predict=1300,
+            timeout_seconds=900,
+        )
         try:
             html = extract_hub_html(answer)
         except ValueError as first_error:
             messages.extend([
-                {"role": "assistant", "content": answer[:6000]},
+                {"role": "assistant", "content": answer[:8000]},
                 {"role": "user", "content": (
-                    "Your previous output was rejected: " + str(first_error) + ". "
-                    "Return a shorter complete HTML document, without Markdown, between exactly one BEGIN_HTML and END_HTML marker. "
-                    "Preserve the exact honest empty-state sentence. Keep it under 450 words."
+                    "Your previous JSON response was rejected: " + str(first_error) + ". "
+                    "Return one shorter JSON object with exactly one html string property. "
+                    "The string must contain the complete HTML document and the exact honest empty-state sentence. "
+                    "Do not add Markdown fences or extra keys. Keep the document under 350 words."
                 )},
             ])
-            answer = ask_ollama(messages, max_predict=800, timeout_seconds=600)
+            answer = ask_ollama(
+                messages,
+                format_schema=HUB_HTML_SCHEMA,
+                max_predict=1000,
+                timeout_seconds=600,
+            )
             html = extract_hub_html(answer)
         updated_source = build_hub_page_patch(current_source, html)
         source_file.write_text(updated_source, encoding="utf-8")
