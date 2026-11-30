@@ -472,20 +472,22 @@ p{color:var(--muted)}
 </html>""" + ("<!-- layout spacing -->" * 40)
         return html
 
-    def test_extract_hub_html_requires_markers_and_truthful_accessible_document(self):
-        html = "BEGIN_HTML\n" + self._valid_hub_html() + "\nEND_HTML"
-        extracted = agent.extract_hub_html(html)
-        self.assertIn("Universal Service Hub", extracted)
-        self.assertTrue(extracted.lower().startswith("<!doctype html"))
+    def test_extract_hub_html_accepts_raw_and_marked_truthful_documents(self):
+        raw = self._valid_hub_html()
+        extracted_raw = agent.extract_hub_html(raw)
+        self.assertIn("Universal Service Hub", extracted_raw)
+        self.assertTrue(extracted_raw.lower().startswith("<!doctype html"))
+        marked = agent.extract_hub_html("BEGIN_HTML\n" + raw + "\nEND_HTML")
+        self.assertEqual(marked, extracted_raw)
 
-    def test_extract_hub_html_rejects_scripts_external_resources_and_unmarked_output(self):
+    def test_extract_hub_html_rejects_incomplete_documents_scripts_and_external_resources(self):
         base = self._valid_hub_html()
-        with self.assertRaisesRegex(ValueError, "exactly one"):
-            agent.extract_hub_html(base)
+        with self.assertRaisesRegex(ValueError, "no complete HTML5"):
+            agent.extract_hub_html("This is an explanation, not a document")
         with self.assertRaisesRegex(ValueError, "prohibited"):
-            agent.extract_hub_html("BEGIN_HTML" + base.replace("<main", "<script></script><main") + "END_HTML")
+            agent.extract_hub_html(base.replace("<main", "<script></script><main"))
         with self.assertRaisesRegex(ValueError, "external resources"):
-            agent.extract_hub_html("BEGIN_HTML" + base.replace("<main", '<main><a href="https://example.com">x</a>') + "END_HTML")
+            agent.extract_hub_html(base.replace("<main", '<main><a href="https://example.com">x</a>'))
 
     def test_build_hub_page_patch_inserts_handler_route_and_test_once(self):
         html = self._valid_hub_html()

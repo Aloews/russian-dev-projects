@@ -435,19 +435,33 @@ def write_self_check(task, review_text, tracked):
 
 
 def extract_hub_html(answer):
-    """Extract one bounded HTML document from a local-model response."""
-    if not isinstance(answer, str) or answer.count("BEGIN_HTML") != 1 or answer.count("END_HTML") != 1:
-        raise ValueError("Qwen must return exactly one BEGIN_HTML/END_HTML document")
-    start = answer.index("BEGIN_HTML") + len("BEGIN_HTML")
-    end = answer.index("END_HTML")
-    if end <= start:
-        raise ValueError("Qwen HTML markers are reversed")
-    html = answer[start:end].strip()
+    """Extract one complete HTML5 document from a local-model response."""
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("Qwen returned an empty HTML response")
+    if answer.count("BEGIN_HTML") > 1 or answer.count("END_HTML") > 1:
+        raise ValueError("Qwen returned duplicate HTML markers")
+    if "BEGIN_HTML" in answer or "END_HTML" in answer:
+        if answer.count("BEGIN_HTML") != 1 or answer.count("END_HTML") != 1:
+            raise ValueError("Qwen returned an incomplete HTML marker pair")
+        start = answer.index("BEGIN_HTML") + len("BEGIN_HTML")
+        end = answer.index("END_HTML")
+        if end <= start:
+            raise ValueError("Qwen HTML markers are reversed")
+        candidate = answer[start:end]
+    else:
+        lowered = answer.lower()
+        start = lowered.find("<!doctype html")
+        if start < 0:
+            start = lowered.find("<html")
+        end = lowered.rfind("</html>")
+        if start < 0 or end < start:
+            raise ValueError("Qwen response contains no complete HTML5 document")
+        candidate = answer[start:end + len("</html>")]
+    html = candidate.strip()
     if html.startswith(chr(96) * 3) or chr(96) * 3 in html:
         raise ValueError("Qwen returned Markdown fences instead of raw HTML")
     validate_hub_html(html)
     return html
-
 
 def validate_hub_html(html):
     """Validate a static, accessible, data-honest shell before embedding it."""
@@ -546,8 +560,8 @@ def run_hub_html_shell(task, tracked):
 
     system = (
         "You are a senior product designer creating a premium, accessible static HTML shell for a developer control center. "
-        "Return only one complete English HTML5 document between the exact markers BEGIN_HTML and END_HTML. "
-        "Do not return JSON, Markdown fences, commentary or a Rust diff. "
+        "Return only one complete English HTML5 document, beginning with <!doctype html and ending with </html>. "
+        "Do not return JSON, markers, Markdown fences, commentary or a Rust diff. "
         "Use semantic HTML, inline CSS only, responsive layout, restrained premium typography, warm neutral surfaces, subtle indigo accents, a persistent left workspace rail, a top command area, a central Development Center workspace and a contextual right rail. "
         "Use anchor navigation only. No forms, inputs, buttons, scripts, event handlers, external fonts, external images, external links, fetch calls or fake interactive controls. "
         "Do not invent projects, users, providers, run counts, notifications, activity, model plans or provider health. "
@@ -565,7 +579,7 @@ def run_hub_html_shell(task, tracked):
         "The main panel should explain that a live task flow is not connected yet rather than pretending a workflow exists. "
         "The right panel should explain what will become visible once authenticated task and audit APIs are wired. "
         "All visible status must be phrased as a limitation or static explanation, never as live runtime state.\n\n"
-        "Output exactly:\nBEGIN_HTML\n<!doctype html>...complete document...\nEND_HTML"
+        "Output exactly one raw HTML5 document. Start with <!doctype html> and end with </html>."
     )
     messages = [
         {"role": "system", "content": system},
