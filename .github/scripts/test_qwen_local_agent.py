@@ -245,6 +245,120 @@ class QwenEditSafetyTests(unittest.TestCase):
             finally:
                 agent.ROOT = previous_root
 
+    def test_insert_into_existing_file_at_unique_anchor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                source = agent.ROOT / "src/main.rs"
+                source.parent.mkdir(parents=True)
+                source.write_text(
+                    'fn routes() {\n'
+                    '    Router::new()\n'
+                    '        .route("/healthz", get(healthz))\n'
+                    '}\n',
+                    encoding="utf-8",
+                )
+                changed = agent.apply_edits(
+                    [{
+                        "path": "src/main.rs",
+                        "old": "",
+                        "new": '        .route("/", get(index))\n',
+                        "before": "    Router::new()\n",
+                        "after": '        .route("/healthz"',
+                    }],
+                    {"src/main.rs"},
+                )
+                self.assertEqual(changed, ["src/main.rs"])
+                self.assertEqual(
+                    source.read_text(encoding="utf-8"),
+                    'fn routes() {\n'
+                    '    Router::new()\n'
+                    '        .route("/", get(index))\n'
+                    '        .route("/healthz", get(healthz))\n'
+                    '}\n',
+                )
+            finally:
+                agent.ROOT = previous_root
+
+    def test_existing_file_insertion_rejects_missing_or_ambiguous_anchor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                source = agent.ROOT / "src/main.rs"
+                source.parent.mkdir(parents=True)
+                source.write_text("START\nEND\nSTART\nEND\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "insertion anchor must match exactly once"):
+                    agent.apply_edits(
+                        [{
+                            "path": "src/main.rs",
+                            "old": "",
+                            "new": "inserted\n",
+                            "before": "START\n",
+                            "after": "END\n",
+                        }],
+                        {"src/main.rs"},
+                    )
+                with self.assertRaisesRegex(ValueError, "requires an exact before/after anchor"):
+                    agent.apply_edits(
+                        [{"path": "src/main.rs", "old": "", "new": "inserted\n"}],
+                        {"src/main.rs"},
+                    )
+                self.assertEqual(source.read_text(encoding="utf-8"), "START\nEND\nSTART\nEND\n")
+            finally:
+                agent.ROOT = previous_root
+
+    def test_missing_old_snippet_retry_context_includes_late_router_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                source = agent.ROOT / "src/main.rs"
+                source.parent.mkdir(parents=True)
+                lines = [f"// unrelated filler line {index} " + ("x" * 70) + "\n" for index in range(1, 150)]
+                lines[119] = 'let app = Router::new().route("/", get(index));\n'
+                lines[124] = '    .route("/healthz", get(healthz));\n'
+                source.write_text("".join(lines), encoding="utf-8")
+                answer = json.dumps({
+                    "edits": [{
+                        "path": "src/main.rs",
+                        "old": "A model-invented snippet that is absent",
+                        "new": '    .route("/", get(index)),\n',
+                    }]
+                })
+                context = agent.rejected_existing_file_context(answer, "Add a responsive root page at GET /")
+                self.assertIn("does not occur in this file", context)
+                self.assertIn('Router::new().route("/", get(index))', context)
+                self.assertIn('.route("/healthz", get(healthz))', context)
+                self.assertNotIn("line 149", context)
+            finally:
+                agent.ROOT = previous_root
+
+    def test_missing_insertion_anchor_retry_context_includes_late_router_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                source = agent.ROOT / "src/main.rs"
+                source.parent.mkdir(parents=True)
+                lines = [f"// unrelated filler line {index} " + ("x" * 70) + "\n" for index in range(1, 150)]
+                lines[119] = 'let app = Router::new().route("/healthz", get(healthz));\n'
+                source.write_text("".join(lines), encoding="utf-8")
+                answer = json.dumps({
+                    "edits": [{
+                        "path": "src/main.rs",
+                        "old": "",
+                        "new": '    .route("/", get(index)),\n',
+                        "before": "A missing insertion anchor\n",
+                    }]
+                })
+                context = agent.rejected_existing_file_context(answer, "Add a responsive root page at GET /")
+                self.assertIn("insertion anchor does not occur", context)
+                self.assertIn('Router::new().route("/healthz", get(healthz))', context)
+            finally:
+                agent.ROOT = previous_root
+
     def test_non_unique_replacement_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             previous_root = agent.ROOT
