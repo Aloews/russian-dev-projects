@@ -173,10 +173,15 @@ jobs:
 
       - name: Publish draft, await exact-head PR CI, and mark ready only on success
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.PRODUCT_FACTORY_GITHUB_TOKEN }}
         shell: bash
         run: |
           set -Eeuo pipefail
+          test -n "$GH_TOKEN" || { echo "Missing PRODUCT_FACTORY_GITHUB_TOKEN; refusing publication without an owner-scoped token that can trigger pull_request CI." >&2; exit 2; }
+          actor="$(gh api user --jq .login)"
+          test "$actor" = "Aloews" || { echo "Publication token must authenticate as Aloews." >&2; exit 2; }
+          permissions="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true and .permissions.pull == true')"
+          test "$permissions" = "true" || { echo "Publication token needs Contents write and Pull requests write on this repository." >&2; exit 2; }
           base="$(cat "$RUNNER_TEMP/verified/base.sha")"
           current="$(git -C target rev-parse HEAD)"
           test "$current" = "$base" || { echo "main moved after verification; refusing to publish a stale candidate." >&2; exit 2; }
