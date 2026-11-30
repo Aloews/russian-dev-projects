@@ -399,10 +399,10 @@ jobs:
 
       - name: Publish draft PR before waiting for pull_request CI
         env:
-          GH_TOKEN: \${{ secrets.PRODUCT_FACTORY_GITHUB_TOKEN }}
-          BASE_REF: \${{ inputs.base_ref || 'main' }}
-          CODEX_MODEL: \${{ steps.starimg.outputs.codex_model }}
-          CLAUDE_MODEL: \${{ steps.starimg.outputs.claude_model }}
+          GH_TOKEN: ${{ secrets.PRODUCT_FACTORY_GITHUB_TOKEN }}
+          BASE_REF: ${{ inputs.base_ref || 'main' }}
+          CODEX_MODEL: ${{ steps.starimg.outputs.codex_model }}
+          CLAUDE_MODEL: ${{ steps.starimg.outputs.claude_model }}
         shell: bash
         run: |
           set -Eeuo pipefail
