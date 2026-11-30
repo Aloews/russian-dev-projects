@@ -27,12 +27,7 @@ concurrency:
 
 jobs:
   implement:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issue_comment' &&
-       github.actor == 'Aloews' &&
-       github.event.comment.body == '/hub run' &&
-       (github.event.issue.pull_request != null || github.event.issue.number == 45))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.actor == 'Aloews' && github.event.issue.number == 45 && contains(github.event.comment.body, '/hub run'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
