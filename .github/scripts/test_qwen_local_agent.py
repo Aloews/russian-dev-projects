@@ -425,23 +425,6 @@ class QwenEditSafetyTests(unittest.TestCase):
 
 
 
-    def test_extract_hub_html_requires_markers_and_truthful_accessible_document(self):
-        html = """BEGIN_HTML
-<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width"><style>:focus-visible{outline:2px solid #5366d9}@media(max-width:700px){main{display:block}}</style></head><body><nav aria-label="Workspace">Overview</nav><main><h1>Universal Service Hub</h1><h2>Development Center</h2><p>This workspace is not connected to live data yet</p></main></body></html>
-END_HTML"""
-        extracted = agent.extract_hub_html(html)
-        self.assertIn("Universal Service Hub", extracted)
-        self.assertTrue(extracted.lower().startswith("<!doctype html"))
-
-    def test_extract_hub_html_rejects_scripts_external_resources_and_unmarked_output(self):
-        base = """<!doctype html><html lang="en"><head><style>:focus-visible{}@media(max-width:700px){}</style></head><body><main aria-label="Workspace"><h1>Universal Service Hub</h1><h2>Development Center</h2><p>This workspace is not connected to live data yet</p></main></body></html>"""
-        with self.assertRaisesRegex(ValueError, "exactly one"):
-            agent.extract_hub_html(base)
-        with self.assertRaisesRegex(ValueError, "prohibited"):
-            agent.extract_hub_html("BEGIN_HTML" + base.replace("<main", "<script></script><main") + "END_HTML")
-        with self.assertRaisesRegex(ValueError, "external resources"):
-            agent.extract_hub_html("BEGIN_HTML" + base.replace("<main", '<main><a href="https://example.com">x</a>') + "END_HTML")
-
     def _valid_hub_html(self):
         html = """<!doctype html>
 <html lang="en">
@@ -472,22 +455,27 @@ p{color:var(--muted)}
 </html>""" + ("<!-- layout spacing -->" * 40)
         return html
 
-    def test_extract_hub_html_accepts_raw_and_marked_truthful_documents(self):
-        raw = self._valid_hub_html()
-        extracted_raw = agent.extract_hub_html(raw)
-        self.assertIn("Universal Service Hub", extracted_raw)
-        self.assertTrue(extracted_raw.lower().startswith("<!doctype html"))
-        marked = agent.extract_hub_html("BEGIN_HTML\n" + raw + "\nEND_HTML")
-        self.assertEqual(marked, extracted_raw)
+    def test_extract_hub_html_accepts_schema_constrained_json_document(self):
+        answer = json.dumps({"html": self._valid_hub_html()})
+        extracted = agent.extract_hub_html(answer)
+        self.assertIn("Universal Service Hub", extracted)
+        self.assertTrue(extracted.lower().startswith("<!doctype html"))
+        self.assertEqual(agent.HUB_HTML_SCHEMA["required"], ["html"])
 
-    def test_extract_hub_html_rejects_incomplete_documents_scripts_and_external_resources(self):
+    def test_extract_hub_html_rejects_malformed_or_wrong_schema_json(self):
+        with self.assertRaisesRegex(ValueError, "JSON object"):
+            agent.extract_hub_html("BEGIN_HTML<html></html>END_HTML")
+        with self.assertRaisesRegex(ValueError, "only one html string"):
+            agent.extract_hub_html(json.dumps({"html": self._valid_hub_html(), "extra": "value"}))
+        with self.assertRaisesRegex(ValueError, "only one html string"):
+            agent.extract_hub_html(json.dumps({"html": 42}))
+
+    def test_extract_hub_html_rejects_scripts_and_external_resources(self):
         base = self._valid_hub_html()
-        with self.assertRaisesRegex(ValueError, "no complete HTML5"):
-            agent.extract_hub_html("This is an explanation, not a document")
         with self.assertRaisesRegex(ValueError, "prohibited"):
-            agent.extract_hub_html(base.replace("<main", "<script></script><main"))
+            agent.extract_hub_html(json.dumps({"html": base.replace("<main", "<script></script><main")}))
         with self.assertRaisesRegex(ValueError, "external resources"):
-            agent.extract_hub_html(base.replace("<main", '<main><a href="https://example.com">x</a>'))
+            agent.extract_hub_html(json.dumps({"html": base.replace("<main", '<main><a href="https://example.com">x</a>')}))
 
     def test_build_hub_page_patch_inserts_handler_route_and_test_once(self):
         html = self._valid_hub_html()
