@@ -47,6 +47,13 @@ def allowed(path, tracked):
         or any(part in (".", "..") for part in path.split("/"))
     ):
         return False
+    prefixes = [
+        item.strip().strip("/")
+        for item in os.environ.get("ALLOWED_PREFIXES", "").split(";")
+        if item.strip()
+    ]
+    if prefixes and not any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes):
+        return False
     low = path.lower()
     parts = low.split("/")
     if any(part in PROTECTED_DIRS for part in parts):
