@@ -13,8 +13,8 @@ ROOT = Path(os.environ.get("TARGET_WORKDIR", "target")).resolve()
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:3b")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/chat")
 MAX_FILES = 6
-MAX_CONTEXT_CHARS = 14000
-MAX_FILE_CHARS = 5000
+MAX_CONTEXT_CHARS = 9000
+MAX_FILE_CHARS = 3500
 SOURCE_SUFFIXES = (
     ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".go", ".java", ".kt", ".swift", ".cs", ".rb", ".php",
@@ -343,12 +343,12 @@ def apply_edits(edits, tracked):
     return sorted(staged)
 
 
-def ask_ollama(messages, format_schema=None, max_predict=1200, timeout_seconds=480):
+def ask_ollama(messages, format_schema=None, max_predict=768, timeout_seconds=900):
     payload = {
         "model": MODEL,
         "stream": False,
         "messages": messages,
-        "options": {"temperature": 0.1, "num_ctx": 12288, "num_predict": max_predict},
+        "options": {"temperature": 0.1, "num_ctx": int(os.environ.get("OLLAMA_NUM_CTX", "8192")), "num_predict": max_predict},
     }
     if format_schema is not None:
         payload["format"] = format_schema
@@ -377,7 +377,7 @@ def main():
     skill = ""
     if skill_path:
         try:
-            skill = Path(skill_path).read_text(encoding="utf-8")[:2500]
+            skill = Path(skill_path).read_text(encoding="utf-8")[:1000]
         except (OSError, UnicodeError):
             print("::error::Pinned Caveman skill could not be loaded.")
             return 2
@@ -405,7 +405,7 @@ def main():
     reality_path = os.environ.get("REALITY_FIRST_SKILL_PATH", "")
     if reality_path:
         try:
-            reality_skill = Path(reality_path).read_text(encoding="utf-8")[:3500]
+            reality_skill = Path(reality_path).read_text(encoding="utf-8")[:2000]
         except (OSError, UnicodeError):
             print("::error::Reality-First Business skill could not be loaded.")
             return 2
@@ -415,7 +415,7 @@ def main():
         print("::error::Shared Product Factory agent contract path is missing.")
         return 2
     try:
-        factory_contract = Path(contract_path).read_text(encoding="utf-8")[:5000]
+        factory_contract = Path(contract_path).read_text(encoding="utf-8")[:3000]
     except (OSError, UnicodeError):
         print("::error::Shared Product Factory agent contract could not be loaded.")
         return 2
@@ -425,7 +425,7 @@ def main():
         print("::error::Target AGENTS.md template path is missing.")
         return 2
     try:
-        target_agents_template = Path(template_path).read_text(encoding="utf-8")[:3000]
+        target_agents_template = Path(template_path).read_text(encoding="utf-8")[:1000]
     except (OSError, UnicodeError):
         print("::error::Target AGENTS.md template could not be loaded.")
         return 2
@@ -449,11 +449,17 @@ def main():
     answer = ""
     for attempt in range(3):
         try:
+            if attempt == 0:
+                print(
+                    f"Starting local inference: model={MODEL}; context={os.environ.get('OLLAMA_NUM_CTX', '8192')}; "
+                    "output_budget=1536; timeout=900s",
+                    flush=True,
+                )
             answer = ask_ollama(
                 messages,
                 format_schema=EDIT_SCHEMA,
-                max_predict=3072 if attempt == 0 else 1200,
-                timeout_seconds=480 if attempt == 0 else 180,
+                max_predict=1536 if attempt == 0 else 768,
+                timeout_seconds=900 if attempt == 0 else 300,
             )
             response_json = json.loads(answer)
             edits = response_json.get("edits")
