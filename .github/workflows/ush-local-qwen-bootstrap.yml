@@ -27,7 +27,8 @@ permissions:
 
 concurrency:
   group: ush-local-qwen-bootstrap-${{ github.ref }}
-  cancel-in-progress: false
+  # A new owner-authorized run supersedes an obsolete model attempt on this branch.
+  cancel-in-progress: true
 
 jobs:
   local_candidate:
