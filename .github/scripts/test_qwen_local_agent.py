@@ -23,6 +23,15 @@ class QwenEditSafetyTests(unittest.TestCase):
         self.assertFalse(agent.allowed("src/main.py\nother.py", set()))
         self.assertFalse(agent.allowed("src/main.py\x7fother.py", set()))
 
+    def test_configured_prefix_limits_local_agent_to_target_project(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {"ALLOWED_PREFIXES": "universal-service-hub"}):
+            self.assertTrue(agent.allowed("universal-service-hub/src/main.rs", set()))
+            self.assertTrue(agent.allowed("universal-service-hub/tests/test_runtime.rs", set()))
+            self.assertFalse(agent.allowed("sherlock-scholes/src/main.rs", set()))
+            self.assertFalse(agent.allowed(".github/workflows/release.yml", set()))
+
     def test_credentials_and_workflows_are_rejected(self):
         self.assertFalse(agent.allowed(".github/workflows/release.yml", set()))
         self.assertFalse(agent.allowed("src/credentials.py", set()))
