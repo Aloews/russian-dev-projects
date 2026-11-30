@@ -1,5 +1,5 @@
 name: Product Factory local Qwen fallback
-description: Run bounded Qwen2.5-Coder 3B fallback, validate patch paths and export candidate artifact
+description: Run a bounded local Qwen coding fallback, validate patch paths and export a candidate artifact
 
 inputs:
   objective:
@@ -12,6 +12,10 @@ inputs:
     description: Optional semicolon-separated target path prefixes the local model may edit
     required: false
     default: ""
+  model:
+    description: Local Ollama model tag
+    required: false
+    default: qwen2.5-coder:3b
 
 runs:
   using: composite
@@ -20,7 +24,7 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.ollama/models
-        key: ollama-qwen2.5-coder-3b-v1-${{ runner.os }}
+        key: ollama-${{ inputs.model }}-v1-${{ runner.os }}
 
     - name: Install pinned Caveman skill source
       shell: bash
@@ -47,8 +51,10 @@ runs:
       shell: bash
       run: python3 -m py_compile "$GITHUB_ACTION_PATH/../../scripts/qwen_local_agent.py"
 
-    - name: Install Ollama and Qwen2.5-Coder 3B
+    - name: Install Ollama and the selected Qwen model
       shell: bash
+      env:
+        OLLAMA_MODEL: ${{ inputs.model }}
       run: |
         set -Eeuo pipefail
         curl --connect-timeout 10 --max-time 120 -fsSL https://ollama.com/install.sh -o "$RUNNER_TEMP/install-ollama.sh"
@@ -70,9 +76,9 @@ runs:
           echo "Ollama API did not become ready." >&2
           exit 1
         fi
-        timeout 240s env OLLAMA_MODELS="$HOME/.ollama/models" ollama pull qwen2.5-coder:3b
-        timeout 30s env OLLAMA_MODELS="$HOME/.ollama/models" ollama show qwen2.5-coder:3b >/dev/null
-        curl -fsS http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(x.get("name","").startswith("qwen2.5-coder:3b") for x in d.get("models",[])); print("Verified local model: qwen2.5-coder:3b")'
+        timeout 240s env OLLAMA_MODELS="$HOME/.ollama/models" ollama pull "$OLLAMA_MODEL"
+        timeout 30s env OLLAMA_MODELS="$HOME/.ollama/models" ollama show "$OLLAMA_MODEL" >/dev/null
+        curl -fsS http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; d=json.load(sys.stdin); model=sys.argv[1]; assert any(x.get("name","").startswith(model) for x in d.get("models",[])), f"missing model: {model}"; print(f"Verified local model: {model}")' "$OLLAMA_MODEL"
 
     - name: Generate bounded patch with Qwen
       shell: bash
@@ -80,7 +86,8 @@ runs:
         TARGET_WORKDIR: ${{ github.workspace }}/target
         OBJECTIVE: ${{ inputs.objective }}
         ALLOWED_PREFIXES: ${{ inputs.allowed_prefixes }}
-        OLLAMA_MODEL: qwen2.5-coder:3b
+        OLLAMA_MODEL: ${{ inputs.model }}
+        OLLAMA_NUM_CTX: "8192"
         CAVEMAN_SKILL_PATH: ${{ runner.temp }}/caveman/skills/caveman/SKILL.md
         REALITY_FIRST_SKILL_PATH: ${{ runner.temp }}/reality-first-business.md
         PRODUCT_FACTORY_CONTRACT_PATH: ${{ runner.temp }}/product-factory-agent-contract.md
