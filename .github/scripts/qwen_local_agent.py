@@ -158,7 +158,7 @@ def read_context(path, tokens):
 
 def make_context(task, tracked):
     tokens = set(re.findall(r"[a-zA-Z0-9_/-]{3,}", task.lower()))
-    preferred = ["docs/MAP.md", "AGENTS.md", "README.md"]
+    preferred = ["universal-service-hub/AGENTS.md", "universal-service-hub/docs/MAP.md", "AGENTS.md", "README.md"]
     candidates = [path for path in preferred if path in tracked]
     ranked = []
     tracked_set = set(tracked)
