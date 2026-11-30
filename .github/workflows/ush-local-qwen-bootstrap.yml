@@ -84,6 +84,7 @@ jobs:
           model: qwen2.5-coder:1.5b-instruct
           allowed_prefixes: universal-service-hub/src;universal-service-hub/tests;universal-service-hub/docs;universal-service-hub/README.md
           require_exact_context: "true"
+          review_path: universal-service-hub/docs/LOCAL_QWEN_SELF_CHECK.md
 
   verify_candidate:
     needs: local_candidate
