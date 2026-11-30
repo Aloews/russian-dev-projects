@@ -69,7 +69,7 @@ jobs:
         working-directory: factory
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/ush-local-qwen-bootstrap.yml
 
-      - name: Implement the current CI blocker with local Qwen only
+      - name: Implement a bounded Hub source task with local Qwen only
         id: qwen
         uses: ./factory/.github/actions/product-factory-qwen-agent
         with:
@@ -228,7 +228,7 @@ jobs:
           gh run watch "$run_id" --exit-status
 
           gh pr comment "$pr_url" --body "$(cat <<EOF
-          Exact-head repository CI passed on candidate SHA `$candidate_sha` (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id).
+          Exact-head repository CI passed on candidate SHA $candidate_sha (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id).
 
           This is CODE_VERIFIED only. A passing CI run does not prove a live product journey, production deployment, external provider execution or production readiness.
           EOF
