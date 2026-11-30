@@ -520,6 +520,10 @@ def validate_hub_html(html):
     found = [item for item in forbidden if item in lower]
     if found:
         raise ValueError("generated HTML contains a prohibited active or external control: " + ", ".join(found))
+    if re.search(r"""\bon[a-z][a-z0-9_-]*\s*=""", html, re.IGNORECASE):
+        raise ValueError("generated HTML must not contain inline event handlers")
+    if re.search(r"""@import\s+(?:url\s*\(\s*)?["']?\s*(?:https?:)?//""", html, re.IGNORECASE):
+        raise ValueError("generated CSS must not import external resources")
     if re.search(r"""(?:href|src)\s*=\s*["']\s*(?:https?:)?//""", html, re.IGNORECASE):
         raise ValueError("generated HTML must not load external resources")
     if re.search(r"""url\s*\(\s*["']?\s*(?:https?:)?//""", html, re.IGNORECASE):
