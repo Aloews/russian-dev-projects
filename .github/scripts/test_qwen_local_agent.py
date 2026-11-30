@@ -19,6 +19,9 @@ class QwenEditSafetyTests(unittest.TestCase):
 
     def test_path_traversal_is_rejected(self):
         self.assertFalse(agent.allowed("src/../.env", set()))
+        self.assertFalse(agent.allowed("C:/outside/main.py", set()))
+        self.assertFalse(agent.allowed("src/main.py\\nother.py", set()))
+        self.assertFalse(agent.allowed("src/main.py\\x7fother.py", set()))
 
     def test_credentials_and_workflows_are_rejected(self):
         self.assertFalse(agent.allowed(".github/workflows/release.yml", set()))
