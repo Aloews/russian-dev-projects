@@ -75,6 +75,7 @@ jobs:
         with:
           artifact_name: ush-local-qwen-candidate
           objective: ${{ env.OBJECTIVE }}
+          allowed_prefixes: universal-service-hub
 
   verify_candidate:
     needs: local_candidate
