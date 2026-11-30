@@ -444,19 +444,60 @@ HUB_HTML_SCHEMA = {
 }
 
 
+def normalize_hub_html(html):
+    """Add deterministic keyboard, responsive and landmark accessibility essentials."""
+    if not isinstance(html, str):
+        raise ValueError("Qwen HTML payload must be a string")
+    for tag in ("nav", "main", "aside"):
+        if not re.search(r"<" + tag + r"\\b", html, re.IGNORECASE):
+            raise ValueError("generated HTML must include semantic " + tag + " landmark")
+    labels = {
+        "nav": "Workspace navigation",
+        "main": "Development Center",
+        "aside": "Workspace details",
+    }
+    for tag, label in labels.items():
+        pattern = r"<" + tag + r"\\b(?![^>]*\\baria-[a-z-]+\\s*=)"
+        html, count = re.subn(
+            pattern,
+            "<" + tag + ' aria-label="' + label + '"',
+            html,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if count == 0 and not re.search(r"<" + tag + r"\\b[^>]*\\baria-[a-z-]+\\s*=", html, re.IGNORECASE):
+            raise ValueError("could not add an accessible name to the " + tag + " landmark")
+
+    css = []
+    if not re.search(r":focus-visible", html, re.IGNORECASE):
+        css.append(":focus-visible{outline:2px solid #5865cf;outline-offset:3px}")
+    if not re.search(r"@media", html, re.IGNORECASE):
+        css.append("@media(max-width:900px){body{padding:12px!important}nav,main,aside{box-sizing:border-box;width:auto!important;max-width:100%!important;position:static!important;margin-block:8px!important}}")
+    if css:
+        styles = "\\n".join(css) + "\\n"
+        if re.search(r"</style\\s*>", html, re.IGNORECASE):
+            html = re.sub(r"</style\\s*>", lambda match: styles + match.group(0), html, count=1, flags=re.IGNORECASE)
+        elif re.search(r"</head\\s*>", html, re.IGNORECASE):
+            html = re.sub(r"</head\\s*>", "<style>" + styles + "</style>\\n</head>", html, count=1, flags=re.IGNORECASE)
+        else:
+            raise ValueError("generated HTML has no head element for required accessibility CSS")
+    return html
+
+
 def extract_hub_html(answer):
-    """Extract and validate one HTML document from a schema-constrained local-model response."""
+    """Extract one JSON-schema HTML response and enforce deterministic accessibility essentials."""
     try:
         payload = json.loads(answer)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Qwen must return a JSON object with one html string") from exc
     if not isinstance(payload, dict) or set(payload) != {"html"} or not isinstance(payload["html"], str):
         raise ValueError("Qwen response must contain only one html string")
-    html = payload["html"].strip()
+    html = normalize_hub_html(payload["html"].strip())
     if chr(96) * 3 in html:
         raise ValueError("Qwen returned Markdown fences instead of raw HTML")
     validate_hub_html(html)
     return html
+
 
 def validate_hub_html(html):
     """Validate a static, accessible, data-honest shell before embedding it."""
