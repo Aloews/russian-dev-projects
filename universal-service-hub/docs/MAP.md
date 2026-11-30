@@ -556,13 +556,40 @@ The verification system must reject each of these synthetic agent outputs:
 
 ## Local-first Hub bootstrap — 2026-11-30
 
-**Status: IN PROGRESS; the first local inference attempt failed by timeout.** This section records measured behavior and the current retry profile, not an accepted implementation.
+**Status: BOOTSTRAP CODE UPDATED; local inference and the product slice are not yet verified.**
 
-- The owner's current decision is local-model-first. The dedicated Hub workflow on main still requires Starimg model discovery; exact run [#46446823916](https://github.com/Aloews/russian-dev-projects/actions/runs/46446823916), job #141946362684, failed at the first catalogue request with HTTP 402 `API key token allowance exhausted`. Planning, Codex and Claude steps were skipped. This is the verified cause of that run's failure.
-- The current main CI failure is separate: run [#46450121129](https://github.com/Aloews/russian-dev-projects/actions/runs/46450121129) fails Ruff ISC004 in `scripts/validate_completion_evidence.py:193`; later DB/Python/container checks were skipped.
-- Candidate branch: `bootstrap/ush-local-qwen-20261130`, created from main `e1aafa5dff980ea35ba34d9ba80158edb59dcf26`. It adds a local-only bootstrap workflow using Ollama locally on an isolated GitHub-hosted runner; initial `qwen2.5-coder:3b` inference timed out and is being replaced with `qwen2.5-coder:1.5b-instruct` and a bounded 8,192-token context, a minimal Ruff correction, CI path/actionlint coverage, and an explicit policy that this runner is not the owner's desktop.
-- The candidate workflow has separate model, verification and publication jobs. Only the publisher receives write permissions; it checks base SHA, changed-file allowlist and verified tree digest, then opens a draft PR. No automatic merge or deployment is configured.
-- The candidate branch includes the code-only Ruff correction manually prepared by the coordinator. **Qwen inference was attempted** in run [#46468201566](https://github.com/Aloews/russian-dev-projects/actions/runs/46468201566) on workflow branch SHA `139bd35f5a109ffd18f422aa3c77ede53b22c984`. Ollama installed, downloaded 1.9 GB and verified `qwen2.5-coder:3b`; the first inference request then timed out after 480 seconds and no patch/artifact was produced. This is measured runner/model latency, not a model-balance issue. The current candidate switches the Hub workflow to `qwen2.5-coder:1.5b-instruct`, reduces context to 8,192 tokens and caps the first generation budget at 1,536 tokens. This smaller local profile has not yet been run.
-- Product-level requirements remain outstanding: root browser entry/control center, authenticated and tenant-scoped workspace flow, actual local-model plan generation, durable PostgreSQL read-after-write, explicit budget approval, bounded execution and a browser/HTTP end-to-end journey. None is claimed complete here.
-- A separate logic defect exists in the legacy Starimg workflow: it waits for an exact-branch CI run before it creates the PR, while the current CI's push trigger is restricted to main and its pull_request trigger requires a PR. Thus the expected CI run cannot start on the pushed candidate branch before PR creation. This must be removed from that legacy path before it can ever be reused.
-- Candidate branch head when this earlier note was written: `79fe0a7311cd95dd92800e4b63c1d0d683818a29`. CI and independent review are pending. Deployment is intentionally not attempted; the last current-main Vercel result was rate-limited.
+### Confirmed causes and failures
+
+- The owner-authorized Hub run #49 (`46446823916`) stopped before planning at Starimg model-catalogue discovery with HTTP 402, `API key token allowance exhausted`. The external Codex/Claude steps did not run. This is why the former Hub coding workflow could not start implementation.
+- Main baseline is `e1aafa5dff980ea35ba34d9ba80158edb59dcf26`. Its former full CI run `46450121129` failed Ruff ISC004 in `scripts/validate_completion_evidence.py:193`; all downstream DB, Python, Docker, Compose and container checks were skipped.
+- Qwen 3B was pulled and verified on a runner, but local inference timed out after 480 seconds in run `46468201566`; no patch was generated.
+- Qwen 1.5B returned HTML without the required free-form markers in run `46479202738`; no patch was accepted. This was an output-contract failure, not successful implementation.
+- The HTML-only shell workflow now requests one JSON-schema-constrained object with a single `html` string. The runner validates that HTML and deterministically composes the Rust handler, GET / route and unit test using unique source anchors. The latest exact source commit containing this change is `4caf2ac14d1f221a687c47761260b96a75abe717`; an additional trigger-control workflow change is `d9a469e106cbbad4e654f147749c236fceb233fd`.
+
+### Controls changed
+
+- Hub inference is local Ollama/Qwen on an isolated, ephemeral GitHub-hosted runner. This is not a persistent model process on the owner's desktop.
+- No Starimg, OpenRouter, Gemini, FAL or other paid LLM fallback is enabled in the local route.
+- The local model cannot change workflow files, migrations, dependency manifests, credentials or production data. It emits a bounded source candidate; the separate verifier executes code checks.
+- Candidate publication uses a separate owner-scoped token after base-SHA, path, secret-pattern and tree-digest checks. It opens a draft PR before waiting for exact-head `pull_request` CI. It does not merge or deploy.
+- Corrected a further trigger defect: a push to the bootstrap branch was previously launching expensive Ollama inference after every workflow/script/test correction. The workflow now requires an explicit owner `/hub qwen run` comment or manual `workflow_dispatch`; ordinary branch pushes only run repository CI.
+- The legacy Starimg workflow is disabled by default; FAL is no longer an unrelated preflight dependency.
+
+### Latest evidence and limits
+
+- Full CI previously passed on older SHA `ae0340cd8ed4e269bf2802e47185d321dfa1518a` (run `46476589672`). This is not evidence for the current candidate.
+- A Qwen attempt on SHA `97e08e49471f86a786f4d93b51ecbd4a1cc7166a` failed earlier in the HTML-marker mode; the tests at that SHA also had a fixture syntax error. The fixture has since been replaced with JSON-schema response tests.
+- Current PR head after the schema, tests, prompt-line-break and explicit-trigger corrections: `d9a469e106cbbad4e654f147749c236fceb233fd`, PR #114, still draft.
+- Exact-head full CI run `46480738638` is pending. The prior exact-head CI run `46480411048` on its parent was cancelled after the branch advanced.
+- The queued local-Qwen run `46480396767` was created for the preceding head `4caf2ac14d1f221a687c47761260b96a75abe717`; it is not evidence for the latest workflow trigger change and has no accepted artifact yet.
+- A previous local run (`46480138182`) was still reported in progress on an older intermediate head when this map entry was written. It is not a current-head result and cannot certify the JSON-schema path.
+- No Qwen-generated candidate patch, successful GET / runtime request, browser journey, authenticated plan-generation, PostgreSQL plan persistence, budget approval, durable task execution or read-after-write flow has yet been confirmed.
+- The existing production deployment is on a different SHA from main. Do not deploy from this branch; only consider a preview after exact-head CI, a generated candidate, independent review and runtime verification have passed.
+
+### Next acceptance gate
+
+1. Complete local Qwen inference on the current workflow revision and preserve the non-empty candidate artifact.
+2. Run the separate verifier and full repository CI against the exact candidate SHA.
+3. Independently review the generated Rust diff and static HTML for route preservation, accessibility, injection/external-resource controls and truthful empty states.
+4. Only then create/retain a draft PR for the source candidate and test GET /, /healthz, /readyz and the existing authenticated /v1 API on a real preview.
+5. Keep R0 plan persistence, approval, execution and read-after-write explicitly blocked until their own API, migration, tenant/security and browser E2E evidence exists.
