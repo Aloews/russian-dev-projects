@@ -403,7 +403,7 @@ def main():
         print("::error::Shared Product Factory agent contract path is missing.")
         return 2
     try:
-        factory_contract = Path(contract_path).read_text(encoding="utf-8")[:12000]
+        factory_contract = Path(contract_path).read_text(encoding="utf-8")[:5000]
     except (OSError, UnicodeError):
         print("::error::Shared Product Factory agent contract could not be loaded.")
         return 2
@@ -440,7 +440,7 @@ def main():
             answer = ask_ollama(
                 messages,
                 format_schema=EDIT_SCHEMA,
-                max_predict=2048 if attempt == 0 else 1024,
+                max_predict=3072 if attempt == 0 else 1200,
                 timeout_seconds=480 if attempt == 0 else 180,
             )
             response_json = json.loads(answer)
@@ -492,17 +492,17 @@ def main():
                     )},
                 ])
                 continue
-            print("::error::Qwen multi-role engineering pass failed validation: " + validation_error)
+            print("::error::Local Qwen implementation pass failed validation: " + validation_error)
             return 4
     report_path = ROOT / "docs" / "PRODUCT_FACTORY_QWEN_REVIEW.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(
-        "# Qwen2.5-Coder 3B multi-role engineering review\n\n"
+        "# Qwen2.5-Coder 3B implementation self-check (not an independent review)\n\n"
         + "OBJECTIVE: " + task + "\n\n"
         + review_text[:7000] + "\n",
         encoding="utf-8",
     )
-    print("Qwen multi-role engineering council completed in one inference pass.")
+    print("Local Qwen implementation pass completed; independent verification is separate.")
     changed = set(git("diff", "--name-only").stdout.splitlines())
     changed.update(git("ls-files", "--others", "--exclude-standard").stdout.splitlines())
     changed.discard("PRODUCT_FACTORY_VERIFICATION.md")
