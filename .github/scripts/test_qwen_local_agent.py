@@ -171,9 +171,9 @@ class QwenEditSafetyTests(unittest.TestCase):
                 agent.ROOT = Path(directory)
                 source = agent.ROOT / "src/main.rs"
                 source.parent.mkdir(parents=True)
-                lines = [f"// unrelated filler line {index} " + ("x" * 70) + "\\n" for index in range(1, 150)]
-                lines[119] = 'let app = Router::new().route("/", get(index));\\n'
-                lines[124] = '    .route("/healthz", get(healthz));\\n'
+                lines = [f"// unrelated filler line {index} " + ("x" * 70) + "\n" for index in range(1, 150)]
+                lines[119] = 'let app = Router::new().route("/", get(index));\n'
+                lines[124] = '    .route("/healthz", get(healthz));\n'
                 source.write_text("".join(lines), encoding="utf-8")
                 context = agent.read_context("src/main.rs", {"root", "page"})
                 self.assertIn("Router::new()", context)
