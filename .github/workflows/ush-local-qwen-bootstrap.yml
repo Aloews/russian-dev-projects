@@ -79,7 +79,7 @@ jobs:
   verify_candidate:
     needs: local_candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -98,7 +98,7 @@ jobs:
           name: ush-local-qwen-candidate
           path: ${{ runner.temp }}/candidate
 
-      - name: Apply exact patch and run targeted verification
+      - name: Validate base SHA, patch scope, secrets and candidate tree
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -109,27 +109,37 @@ jobs:
           test -s "$patch"
           git -C target apply --check "$patch"
           git -C target apply "$patch"
-          changed="$(git -C target diff --name-only)"
-          expected="universal-service-hub/scripts/validate_completion_evidence.py"
-          test "$changed" = "$expected" || { printf 'Unexpected changed paths:\n%s\n' "$changed" >&2; exit 2; }
           git -C target diff --check
 
-          python3 -m pip install -e "target/universal-service-hub[dev]"
-          cd target/universal-service-hub
-          ruff check scripts/validate_completion_evidence.py
-          python3 -m py_compile scripts/validate_completion_evidence.py
-          python3 -m unittest discover -s tests -p 'test_completion_evidence.py' -v
+          mapfile -t changed < <(git -C target diff --name-only)
+          count="${#changed[@]}"
+          (( count >= 1 && count <= 6 )) || { echo "Expected 1-6 changed files; got $count." >&2; exit 2; }
+          for path in "${changed[@]}"; do
+            case "$path" in
+              universal-service-hub/src/*|universal-service-hub/tests/*|universal-service-hub/app/*|universal-service-hub/scripts/*|universal-service-hub/docs/*|universal-service-hub/README.md) ;;
+              *) echo "Candidate path is outside the Hub source/test/documentation allowlist: $path" >&2; exit 2 ;;
+            esac
+          done
 
-          cd "$GITHUB_WORKSPACE/target"
-          git add "$expected"
-          tree="$(git write-tree)"
+          if printf '%s\n' "${changed[@]}" | grep -E '(^|/)\.github/|(^|/)migrations/|(^|/)\.env($|\.)|(^|/)(id_rsa|id_ed25519|.*\.pem$|.*\.key$|.*\.p12$|.*\.pfx$|.*\.jks$|credentials\.json$)' >/dev/null; then
+            echo "Restricted path detected in local Qwen candidate." >&2
+            exit 2
+          fi
+          if grep -E -- '-----BEGIN (RSA|EC|OPENSSH|PRIVATE) PRIVATE KEY-----|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}' "$patch" >/dev/null; then
+            echo "Secret-like value detected in local Qwen candidate." >&2
+            exit 2
+          fi
+
+          git -C target add -A
+          tree="$(git -C target write-tree)"
           mkdir -p "$RUNNER_TEMP/verified"
           cp "$patch" "$RUNNER_TEMP/verified/candidate.patch"
           cp "$RUNNER_TEMP/candidate/base.sha" "$RUNNER_TEMP/verified/base.sha"
           printf '%s\n' "$tree" > "$RUNNER_TEMP/verified/tree.sha"
-          echo "Verified local-Qwen candidate tree: $tree"
+          printf '%s\n' "${changed[@]}" > "$RUNNER_TEMP/verified/changed-paths.txt"
+          echo "Candidate tree shape and file scope passed; product CI is still required."
 
-      - name: Preserve the verified candidate
+      - name: Preserve the safely validated candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ush-local-qwen-verified
@@ -140,7 +150,7 @@ jobs:
   publish_candidate:
     needs: verify_candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: write
       pull-requests: write
@@ -154,45 +164,43 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download the verified patch
+      - name: Download the safely validated patch
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ush-local-qwen-verified
           path: ${{ runner.temp }}/verified
 
-      - name: Publish a draft PR without executing candidate code
+      - name: Publish draft, await exact-head PR CI, and mark ready only on success
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -Eeuo pipefail
-          expected="universal-service-hub/scripts/validate_completion_evidence.py"
           base="$(cat "$RUNNER_TEMP/verified/base.sha")"
           current="$(git -C target rev-parse HEAD)"
           test "$current" = "$base" || { echo "main moved after verification; refusing to publish a stale candidate." >&2; exit 2; }
           git -C target apply --check "$RUNNER_TEMP/verified/candidate.patch"
           git -C target apply "$RUNNER_TEMP/verified/candidate.patch"
-          changed="$(git -C target diff --name-only)"
-          test "$changed" = "$expected" || { echo "Candidate path set changed after verification." >&2; exit 2; }
-          git -C target add "$expected"
+          git -C target add -A
           tree="$(git -C target write-tree)"
           expected_tree="$(cat "$RUNNER_TEMP/verified/tree.sha")"
           test "$tree" = "$expected_tree" || { echo "Published tree differs from the verified tree." >&2; exit 2; }
 
-          branch="agent/ush-local-qwen-ruff-$GITHUB_RUN_ID"
+          branch="agent/ush-local-qwen-$GITHUB_RUN_ID"
           git -C target config user.name "github-actions[bot]"
           git -C target config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C target commit -m "fix(ush): resolve completion-evidence Ruff violation"
+          git -C target commit -m "feat(ush): local Qwen implementation candidate"
           candidate_sha="$(git -C target rev-parse HEAD)"
           gh auth setup-git
           git -C target push origin "HEAD:$branch"
 
-          gh pr create \
+          # CI only runs for this candidate after the draft PR exists.
+          pr_url="$(gh pr create \
             --repo "$GITHUB_REPOSITORY" \
             --base main \
             --head "$branch" \
             --draft \
-            --title "fix(ush): resolve completion-evidence Ruff violation" \
+            --title "feat(ush): local Qwen implementation candidate" \
             --body "$(cat <<EOF
           ## Local-model code candidate
 
@@ -200,11 +208,29 @@ jobs:
           - No Starimg, OpenRouter, Gemini or external LLM inference was used by this workflow.
           - Target SHA before edit: $base.
           - Candidate SHA: $candidate_sha.
-          - Changed file: $expected only.
-          - The isolated verification job passed targeted Ruff, Python compilation and the completion-evidence regression tests on the exact candidate tree.
+          - Candidate source paths and secret patterns passed the isolated safety gate.
+          - This PR is draft while full repository CI runs on the exact pull_request head.
 
-          ## Remaining verification
+          ## Acceptance boundary
 
-          The repository's full universal-service-hub-ci workflow must pass on this exact PR head before the candidate can be considered for merge. No merge, deployment, paid action or production-data mutation was performed.
+          A passing CI run is code verification, not proof of a live product journey or production readiness. No merge, deployment, paid action or production-data mutation is authorized by this workflow.
+          EOF
+          )")"
+
+          run_id=""
+          for _ in $(seq 1 60); do
+            run_id="$(gh run list --workflow universal-service-hub-ci.yml --branch "$branch" --commit "$candidate_sha" --event pull_request --json databaseId --jq '.[0].databaseId // empty')"
+            test -n "$run_id" && break
+            sleep 5
+          done
+          test -n "$run_id" || { echo "No exact-commit pull_request CI run appeared after draft PR creation." >&2; exit 2; }
+          echo "Waiting for exact-SHA CI run $run_id on $candidate_sha."
+          gh run watch "$run_id" --exit-status
+
+          gh pr comment "$pr_url" --body "$(cat <<EOF
+          Exact-head repository CI passed on candidate SHA `$candidate_sha` (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id).
+
+          This is CODE_VERIFIED only. A passing CI run does not prove a live product journey, production deployment, external provider execution or production readiness.
           EOF
           )"
+          gh pr ready "$pr_url"
