@@ -218,12 +218,13 @@ EDIT_SCHEMA = {
     "additionalProperties": False,
 }
 
-def rejected_existing_file_context(answer):
-    """Return bounded file evidence when a proposed edit conflicts with the actual file."""
+def rejected_existing_file_context(answer, task=""):
+    """Return bounded, task-relevant source windows for a rejected existing-file edit."""
     try:
         payload = json.loads(answer)
     except (TypeError, json.JSONDecodeError):
         return ""
+    tokens = set(re.findall(r"[a-zA-Z0-9_/-]{3,}", task.lower()))
     sections = []
     edits = payload.get("edits", []) if isinstance(payload, dict) else []
     for edit in edits:
@@ -231,7 +232,14 @@ def rejected_existing_file_context(answer):
             continue
         path = edit.get("path")
         old = edit.get("old")
-        if not isinstance(path, str) or not allowed(path, set()) or not isinstance(old, str):
+        before, after = edit.get("before", ""), edit.get("after", "")
+        if (
+            not isinstance(path, str)
+            or not allowed(path, set())
+            or not isinstance(old, str)
+            or not isinstance(before, str)
+            or not isinstance(after, str)
+        ):
             continue
         path = path.replace("\\", "/")
         target = ROOT / path
@@ -246,18 +254,28 @@ def rejected_existing_file_context(answer):
             current = target.read_text(encoding="utf-8")
         except (OSError, UnicodeError, RuntimeError):
             continue
+
         occurrences = current.count(old) if old else 0
         if old and occurrences == 1:
             continue
+
         if old == "":
-            reason = "The model marked this existing file as a new file."
+            anchor = before + after
+            anchor_occurrences = current.count(anchor) if anchor else 0
+            if (before or after) and anchor_occurrences == 1:
+                continue
+            if not before and not after:
+                reason = "An insertion into an existing file needs a non-empty exact before/after anchor."
+            elif anchor_occurrences == 0:
+                reason = "The insertion anchor does not occur in this file."
+            else:
+                reason = f"The insertion anchor occurs {anchor_occurrences} times; add more exact before/after context."
+            excerpt = read_context(path, tokens)
         elif occurrences == 0:
             reason = "The proposed old text does not occur in this file."
+            excerpt = read_context(path, tokens)
         else:
             reason = f"The proposed old text occurs {occurrences} times; choose a unique, more specific snippet."
-        if len(current) <= 12000:
-            excerpt = current
-        elif old and occurrences:
             positions = [match.start() for match in re.finditer(re.escape(old), current)][:4]
             pieces = []
             for position in positions:
@@ -265,12 +283,13 @@ def rejected_existing_file_context(answer):
                 end = min(len(current), position + len(old) + 1200)
                 pieces.append(current[start:end])
             excerpt = "\n[... occurrence context ...]\n".join(pieces)
-        else:
-            excerpt = current[:5000] + "\n[FILE CONTENT TRUNCATED]\n"
+
+        if not excerpt:
+            excerpt = current[:4000] + "\n[FILE CONTENT TRUNCATED; use task-relevant line windows]\n"
         sections.append(
             "\n--- EXISTING FILE CONFLICT: " + path + " ---\n"
             + reason + "\n"
-            + scrub(excerpt)
+            + scrub(excerpt[:MAX_FILE_CHARS])
         )
     return "\n".join(sections)
 
@@ -314,11 +333,23 @@ def apply_edits(edits, tracked):
         else:
             current = None
         if old == "":
-            if before or after:
-                raise ValueError("new-file edits cannot include before/after context")
-            if current is not None or path in tracked:
-                raise ValueError("new-file edit targets an existing file: " + path + "; provide a unique non-empty old snippet or omit this edit")
-            current = new
+            if current is None:
+                if before or after:
+                    raise ValueError("new-file edits cannot include before/after context")
+                if path in tracked:
+                    raise ValueError("new-file edit collides with a tracked path: " + path)
+                current = new
+            else:
+                if not before and not after:
+                    raise ValueError("insertion into an existing file requires an exact before/after anchor")
+                anchor = before + after
+                occurrences = current.count(anchor) if anchor else 0
+                if occurrences != 1:
+                    raise ValueError(
+                        f"insertion anchor must match exactly once in {path}; found {occurrences}"
+                    )
+                position = current.index(anchor) + len(before)
+                current = current[:position] + new + current[position:]
         else:
             if current is None:
                 raise ValueError("update edit targets a missing file")
@@ -392,10 +423,10 @@ def main():
         "The review/report field is for findings only and is NOT an edit target. Never add or modify Markdown documentation as a substitute for implementation. "
         "Return only JSON matching the supplied schema, with an edits array of exact path/old/new replacements. "
         "Include application source edits and tests when the objective is behavior-changing. "
-        "For existing files, old must be an exact unique snippet copied from the provided file. "
+        "For replacement edits, old must be an exact unique snippet copied from the provided file. For insertion into an existing file, set old to empty and provide a non-empty unique exact before/after anchor; new is inserted between those anchors. "
         "If old occurs more than once, include exact adjacent before and/or after context so before+old+after matches once. "
         "Never edit README.md unless the objective explicitly requires changing README content; do not use generic headings or repeated paragraphs as old snippets. "
-        "For a new file, old must be empty and new must contain the complete file. "
+        "For a genuinely new file only, old must be empty, before and after must be empty, and new must contain the complete file. "
         "Never return a unified diff, markdown fence or explanation. "
         "Never invent live data, credentials, legal approvals, customers, property inventory or tests. "
         "Do not edit workflows, action definitions, dependency manifests, lockfiles, credentials, deployment files, "
@@ -437,12 +468,12 @@ def main():
         "Inspect the supplied relevant source excerpts and choose one smallest behavior-changing implementation that satisfies the objective. "
         "Check the directly relevant architecture, authorization/privacy risks and regression tests before editing, but do not simulate independent agents. "
         "The 'review' field is an implementation self-check and evidence/unknowns summary, not an independent review or proof of testing. "
-        "Use exact unique old snippets for existing files and complete contents only for genuinely new files. "
+        "Use exact unique old snippets for replacements; use old empty with a unique before/after anchor for insertions into existing files; use old empty without anchors only for confirmed new files. "
         "Do not claim tests were run. Return only JSON matching the supplied schema, including both review and edits."
     )
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": "OBJECTIVE:\n" + task + "\n\nREPOSITORY EVIDENCE:\n" + context + "\n\nProduce a review report and minimal exact structured edits. For existing files, old must be an exact unique snippet. For new files, old must be empty."},
+        {"role": "user", "content": "OBJECTIVE:\n" + task + "\n\nREPOSITORY EVIDENCE:\n" + context + "\n\nProduce a review report and minimal exact structured edits. For replacements, old must be an exact unique snippet. For insertions into existing files, old must be empty and before/after must uniquely identify the insertion point. For genuinely new files, old must be empty and anchors omitted."},
     ]
     tracked_set = set(tracked)
     validation_error = None
@@ -488,7 +519,7 @@ def main():
         except (KeyError, ValueError, json.JSONDecodeError, OSError, UnicodeError) as exc:
             validation_error = str(exc)[:1000]
             if attempt < 2:
-                existing_file_evidence = rejected_existing_file_context(answer)
+                existing_file_evidence = rejected_existing_file_context(answer, task)
                 if "new-file edit targets an existing file" in validation_error:
                     correction = (
                         "CRITICAL: you marked an existing file as a new file. For every existing path, old MUST be a non-empty exact snippet copied from the supplied current file. "
@@ -497,8 +528,8 @@ def main():
                     )
                 else:
                     correction = (
-                        "Correct the JSON using the conflict evidence. For an existing file, old must be an exact unique non-empty snippet copied from that file. "
-                        "Never mark an existing path as a new file. Use old='' only for a path confirmed absent. Do not overwrite or recreate existing files."
+                        "Correct the JSON using the conflict evidence. For replacement, old must be an exact unique snippet copied from that file. For insertion into an existing file, set old empty and provide an exact unique before/after anchor. "
+                        "Never mark an existing path as a new file. Use old empty with before/after anchors for insertion into an existing file; use old empty without anchors only for a path confirmed absent. Do not overwrite or recreate existing files."
                     )
                 messages.extend([
                     {"role": "assistant", "content": answer[:10000]},
