@@ -1,5 +1,5 @@
 name: Universal Hub — Codex + Claude Code
-run-name: Universal Hub coding run ${{ github.run_number }}
+run-name: Legacy Starimg Hub coding run (disabled by default) ${{ github.run_number }}
 
 "on":
   workflow_dispatch:
@@ -14,8 +14,6 @@ run-name: Universal Hub coding run ${{ github.run_number }}
         required: true
         default: "Complete the first genuinely usable Universal Hub control-center vertical slice. Inspect the existing Rust runtime, UI, auth, database, provider registry, migrations and tests before editing. Implement real AI-generated multi-step plans from user ideas using the existing authorized project/provider registry; validate structured model output, reject malformed plans safely, and never show a hardcoded or fabricated plan as generated. Persist ideas, plans, steps, attempts and outputs in PostgreSQL with project scoping, membership authorization, idempotency and audit-safe metadata. The browser journey must support create idea, preview the actual generated plan, approve only with a configured positive spend ceiling, start the approved work, and observe durable step states and results. If a durable executor exists, complete and test its real path; otherwise implement the smallest safe bounded executor compatible with current architecture and do not claim provider work is running until a real attempt is recorded. Never submit billable work without explicit per-job approval and spend ceiling; use mocked provider HTTP in tests. Add Rust unit/integration tests for success, malformed model output, provider errors, tenant isolation, duplicate requests, approval and budget rejection, plus an automated HTTP or browser end-to-end test for the full idea-to-result journey against PostgreSQL. Run formatting, lint, Rust tests, migration smoke and Docker/container smoke; fix all failures. Update docs/MAP.md and README with exact commit/test evidence and explicit blockers. Defer Music and Video workspaces to later isolated increments; do not add placeholders or imply they exist. No paid generation, production data changes, secret changes, deployment or resource provisioning. Prefer one complete tested vertical slice over broad scaffolding."
         type: string
-  issue_comment:
-    types: [created]
 
 permissions:
   contents: write
@@ -27,7 +25,7 @@ concurrency:
 
 jobs:
   implement:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.actor == 'Aloews' && github.event.issue.number == 45 && contains(github.event.comment.body, '/hub run'))
+    if: github.event_name == 'workflow_dispatch' && vars.USH_ENABLE_LEGACY_CLOUD_CODING == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -67,15 +65,6 @@ jobs:
           test -s universal-service-hub/AGENTS.md
           test -s universal-service-hub/docs/MAP.md
           echo "BASE_SHA=$(cat "$RUNNER_TEMP/universal-hub-base.sha")" >> "$GITHUB_ENV"
-
-      - name: Verify fal.ai credential is configured without exposing its value
-        env:
-          FAL_AI_API: ${{ secrets.FAL_AI_API }}
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          test -n "$FAL_AI_API" || { echo "Missing repository secret FAL_AI_API." >&2; exit 2; }
-          echo "fal.ai credential is configured; its value is not displayed."
 
       - name: Install Codex CLI and Claude Code CLI
         shell: bash
@@ -408,12 +397,12 @@ jobs:
             echo "Full CI, Rust/Python tests, PostgreSQL migration checks and container verification are required on the resulting PR head."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publish isolated candidate branch and open pull request
+      - name: Publish draft PR before waiting for pull_request CI
         env:
-          GH_TOKEN: ${{ secrets.PRODUCT_FACTORY_GITHUB_TOKEN }}
-          BASE_REF: ${{ inputs.base_ref || 'main' }}
-          CODEX_MODEL: ${{ steps.starimg.outputs.codex_model }}
-          CLAUDE_MODEL: ${{ steps.starimg.outputs.claude_model }}
+          GH_TOKEN: \${{ secrets.PRODUCT_FACTORY_GITHUB_TOKEN }}
+          BASE_REF: \${{ inputs.base_ref || 'main' }}
+          CODEX_MODEL: \${{ steps.starimg.outputs.codex_model }}
+          CLAUDE_MODEL: \${{ steps.starimg.outputs.claude_model }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -422,45 +411,53 @@ jobs:
           test "$actor" = "Aloews" || { echo "Publication token must authenticate as the repository owner." >&2; exit 2; }
           repo_permissions="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true and .permissions.pull == true')"
           test "$repo_permissions" = "true" || { echo "Publication token lacks repository push/pull-request access." >&2; exit 2; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=1" --jq '.total_count' >/dev/null
           git config user.name "Aloews"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh auth setup-git
           git add universal-service-hub
           git diff --cached --check
           git commit -m "feat(universal-hub): publish code candidate"
+          head_sha="$(git rev-parse HEAD)"
           git push origin "HEAD:$BRANCH_NAME"
 
-          # A pushed branch is not a completed delivery. Exact-SHA CI proves code-level checks only, not product readiness.
-          # Wait for the repository's real exact-SHA CI run and refuse to open a PR if any required check fails.
-          head_sha="$(git rev-parse HEAD)"
-          run_id=""
-          for _ in $(seq 1 60); do
-            run_id="$(gh run list --workflow universal-service-hub-ci.yml --branch "$BRANCH_NAME" --commit "$head_sha" --json databaseId --jq '.[0].databaseId // empty')"
-            test -n "$run_id" && break
-            sleep 5
-          done
-          test -n "$run_id" || { echo "No exact-commit Universal Service Hub CI run appeared after branch push." >&2; exit 2; }
-          echo "Waiting for exact-SHA CI run $run_id on $head_sha."
-          gh run watch "$run_id" --exit-status
-
-          gh pr create             --base "$BASE_REF"             --head "$BRANCH_NAME"             --title "feat(universal-hub): Codex + Claude engineering increment"             --body "$(cat <<EOF
+          # Create the PR first: the CI workflow's non-main trigger is pull_request,
+          # not push. Waiting before this step would deadlock and never publish a PR.
+          pr_url="$(gh pr create \
+            --draft \
+            --base "$BASE_REF" \
+            --head "$BRANCH_NAME" \
+            --title "feat(universal-hub): local engineering increment" \
+            --body "$(cat <<EOF
           ## Code candidate (not a product handover)
 
           - Codex CLI through Starimg Responses API: $CODEX_MODEL
           - Claude Code CLI through Starimg Anthropic Messages API: $CLAUDE_MODEL
-          - Codex authored the first pass; Claude Code independently reviewed and repaired the candidate.
+          - Candidate SHA: $head_sha
 
           ## Verification
 
-          - Starimg Responses API function-call probe: passed before Codex started.
-          - Starimg Anthropic Messages tool-use probe: passed before Claude Code started.
-          - Candidate scope and secret-pattern checks: passed.
-          - Full repository CI on this exact candidate SHA: passed (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id).
-          - Verification level: CODE_VERIFIED only. This workflow does not prove a live product journey, production deployment, external provider execution or product readiness unless those are separately exercised and evidenced.
+          This draft PR is intentionally opened before CI so the repository's pull_request workflow can validate the exact candidate SHA. The PR will remain draft if any required check fails.
 
           ## Safety
 
           No production deployment, paid resource creation, production data mutation, secret rotation or automatic merge was performed.
           EOF
+          )")"
+
+          run_id=""
+          for _ in $(seq 1 60); do
+            run_id="$(gh run list --workflow universal-service-hub-ci.yml --branch "$BRANCH_NAME" --commit "$head_sha" --event pull_request --json databaseId --jq '.[0].databaseId // empty')"
+            test -n "$run_id" && break
+            sleep 5
+          done
+          test -n "$run_id" || { echo "No exact-commit pull_request CI run appeared after draft PR creation." >&2; exit 2; }
+          echo "Waiting for exact-SHA CI run $run_id on $head_sha."
+          gh run watch "$run_id" --exit-status
+
+          gh pr comment "$pr_url" --body "$(cat <<EOF
+          Exact-head repository CI passed on candidate SHA \`$head_sha\` (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id).
+
+          This is CODE_VERIFIED only. A passing CI run does not prove a live product journey, production deployment, external provider execution or production readiness.
+          EOF
           )"
+          gh pr ready "$pr_url"
