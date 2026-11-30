@@ -48,7 +48,7 @@ jobs:
       - name: Checkout the workflow and local agent tools
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           path: factory
           persist-credentials: false
 
@@ -83,6 +83,7 @@ jobs:
           objective: ${{ env.OBJECTIVE }}
           model: qwen2.5-coder:1.5b-instruct
           allowed_prefixes: universal-service-hub/src;universal-service-hub/tests;universal-service-hub/docs;universal-service-hub/README.md
+          require_exact_context: "true"
 
   verify_candidate:
     needs: local_candidate
@@ -246,4 +247,4 @@ jobs:
           This is CODE_VERIFIED only. A passing CI run does not prove a live product journey, production deployment, external provider execution or production readiness.
           EOF
           )"
-          gh pr ready "$pr_url"
+          echo "Candidate remains a draft pending independent exact-diff review and live product verification."

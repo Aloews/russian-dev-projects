@@ -16,6 +16,10 @@ inputs:
     description: Local Ollama model tag
     required: false
     default: qwen2.5-coder:3b
+  require_exact_context:
+    description: Require before/after fields for safe edits to existing files
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -88,6 +92,7 @@ runs:
         ALLOWED_PREFIXES: ${{ inputs.allowed_prefixes }}
         OLLAMA_MODEL: ${{ inputs.model }}
         OLLAMA_NUM_CTX: "8192"
+        QWEN_REQUIRE_EXACT_CONTEXT: ${{ inputs.require_exact_context }}
         CAVEMAN_SKILL_PATH: ${{ runner.temp }}/caveman/skills/caveman/SKILL.md
         REALITY_FIRST_SKILL_PATH: ${{ runner.temp }}/reality-first-business.md
         PRODUCT_FACTORY_CONTRACT_PATH: ${{ runner.temp }}/product-factory-agent-contract.md

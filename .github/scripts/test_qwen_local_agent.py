@@ -376,5 +376,53 @@ class QwenEditSafetyTests(unittest.TestCase):
                 agent.ROOT = previous_root
 
 
+    def test_strict_anchor_mode_requires_before_and_after_fields(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {"QWEN_REQUIRE_EXACT_CONTEXT": "1"}):
+            required = agent.runtime_edit_schema()["properties"]["edits"]["items"]["required"]
+        self.assertEqual(required, ["path", "old", "new", "before", "after"])
+        with patch.dict("os.environ", {"QWEN_REQUIRE_EXACT_CONTEXT": "0"}):
+            default_required = agent.runtime_edit_schema()["properties"]["edits"]["items"]["required"]
+        self.assertEqual(default_required, ["path", "old", "new"])
+
+    def test_self_check_uses_configured_allowlisted_path(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                relative = "universal-service-hub/docs/LOCAL_QWEN_SELF_CHECK.md"
+                with patch.dict("os.environ", {
+                    "ALLOWED_PREFIXES": "universal-service-hub/src;universal-service-hub/docs",
+                    "QWEN_REVIEW_PATH": relative,
+                }):
+                    result = agent.write_self_check("add root page", "Bounded self-check evidence", set())
+                self.assertEqual(result, relative)
+                report = (agent.ROOT / relative).read_text(encoding="utf-8")
+                self.assertIn("not an independent review", report)
+                self.assertIn("OBJECTIVE: add root page", report)
+            finally:
+                agent.ROOT = previous_root
+
+    def test_self_check_rejects_path_outside_allowlist(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            previous_root = agent.ROOT
+            try:
+                agent.ROOT = Path(directory)
+                with patch.dict("os.environ", {
+                    "ALLOWED_PREFIXES": "universal-service-hub/docs",
+                    "QWEN_REVIEW_PATH": "docs/LOCAL_QWEN_SELF_CHECK.md",
+                }):
+                    with self.assertRaisesRegex(ValueError, "outside the configured allowlist"):
+                        agent.write_self_check("task", "self-check", set())
+                self.assertFalse((agent.ROOT / "docs/LOCAL_QWEN_SELF_CHECK.md").exists())
+            finally:
+                agent.ROOT = previous_root
+
+
 if __name__ == "__main__":
     unittest.main()

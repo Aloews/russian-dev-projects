@@ -294,6 +294,17 @@ def rejected_existing_file_context(answer, task=""):
     return "\n".join(sections)
 
 
+def runtime_edit_schema():
+    """Require insertion anchors for the Hub runner without changing Product Factory defaults."""
+    schema = json.loads(json.dumps(EDIT_SCHEMA))
+    strict = os.environ.get("QWEN_REQUIRE_EXACT_CONTEXT", "").strip().lower() in {"1", "true", "yes"}
+    if strict:
+        schema["properties"]["edits"]["items"]["required"] = [
+            "path", "old", "new", "before", "after"
+        ]
+    return schema
+
+
 def apply_edits(edits, tracked):
     if not isinstance(edits, list) or not edits or len(edits) > MAX_FILES:
         raise ValueError("model returned no edits or exceeded the edit limit")
@@ -395,6 +406,34 @@ def ask_ollama(messages, format_schema=None, max_predict=768, timeout_seconds=90
     return answer
 
 
+def write_self_check(task, review_text, tracked):
+    """Write the model self-check only to an explicitly allowed, non-symlink path."""
+    relative = os.environ.get(
+        "QWEN_REVIEW_PATH", "docs/PRODUCT_FACTORY_QWEN_REVIEW.md"
+    ).replace("\\", "/")
+    if Path(relative).is_absolute() or not allowed(relative, tracked):
+        raise ValueError("Qwen self-check path is outside the configured allowlist")
+    destination = ROOT / relative
+    cursor = ROOT
+    for part in Path(relative).parts[:-1]:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError("Qwen self-check path contains a symlinked parent")
+    if destination.is_symlink():
+        raise ValueError("Qwen self-check destination is a symlink")
+    resolved = destination.resolve()
+    if not resolved.is_relative_to(ROOT.resolve()):
+        raise ValueError("Qwen self-check path escapes the target repository")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        f"# {MODEL} implementation self-check (not an independent review)\n\n"
+        + "OBJECTIVE: " + task + "\n\n"
+        + review_text[:7000] + "\n",
+        encoding="utf-8",
+    )
+    return relative
+
+
 def main():
     if not ROOT.is_dir() or not (ROOT / ".git").exists():
         print("::error::Target working tree is missing.")
@@ -488,7 +527,7 @@ def main():
                 )
             answer = ask_ollama(
                 messages,
-                format_schema=EDIT_SCHEMA,
+                format_schema=runtime_edit_schema(),
                 max_predict=2048 if attempt == 0 else 1024,
                 timeout_seconds=900 if attempt == 0 else 300,
             )
@@ -543,18 +582,16 @@ def main():
                 continue
             print("::error::Local Qwen implementation pass failed validation: " + validation_error)
             return 4
-    report_path = ROOT / "docs" / "PRODUCT_FACTORY_QWEN_REVIEW.md"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(
-        "# Qwen2.5-Coder 3B implementation self-check (not an independent review)\n\n"
-        + "OBJECTIVE: " + task + "\n\n"
-        + review_text[:7000] + "\n",
-        encoding="utf-8",
-    )
+    try:
+        review_relative = write_self_check(task, review_text, tracked_set)
+    except (OSError, ValueError) as exc:
+        print("::error::Local Qwen self-check artifact rejected: " + type(exc).__name__ + ": " + str(exc)[:500])
+        return 5
     print("Local Qwen implementation pass completed; independent verification is separate.")
     changed = set(git("diff", "--name-only").stdout.splitlines())
     changed.update(git("ls-files", "--others", "--exclude-standard").stdout.splitlines())
     changed.discard("PRODUCT_FACTORY_VERIFICATION.md")
+    changed.discard(review_relative)
     if not changed or any(not allowed(path, tracked_set) for path in changed):
         print("::error::Final patch failed the path allowlist.")
         return 5
