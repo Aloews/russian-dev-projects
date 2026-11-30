@@ -489,7 +489,7 @@ def main():
             answer = ask_ollama(
                 messages,
                 format_schema=EDIT_SCHEMA,
-                max_predict=1536 if attempt == 0 else 768,
+                max_predict=2048 if attempt == 0 else 1024,
                 timeout_seconds=900 if attempt == 0 else 300,
             )
             response_json = json.loads(answer)
