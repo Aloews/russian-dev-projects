@@ -85,6 +85,7 @@ runs:
         REALITY_FIRST_SKILL_PATH: ${{ runner.temp }}/reality-first-business.md
         PRODUCT_FACTORY_CONTRACT_PATH: ${{ runner.temp }}/product-factory-agent-contract.md
         TARGET_AGENTS_TEMPLATE_PATH: ${{ runner.temp }}/target-agents-template.md
+        QWEN_REVIEW_PATH: universal-service-hub/docs/LOCAL_QWEN_SELF_CHECK.md
       run: python3 "$GITHUB_ACTION_PATH/../../scripts/qwen_local_agent.py"
 
     - name: Create candidate patch
@@ -94,7 +95,7 @@ runs:
         cd target
         rm -f PRODUCT_FACTORY_VERIFICATION.md
         git add -A
-        git reset -q -- docs/PRODUCT_FACTORY_QWEN_REVIEW.md || true
+        git reset -q -- universal-service-hub/docs/LOCAL_QWEN_SELF_CHECK.md || true
         git diff --cached --check
         if git diff --cached --quiet; then
           echo "Qwen produced no candidate changes." >&2
