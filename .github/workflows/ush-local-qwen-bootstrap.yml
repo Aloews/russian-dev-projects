@@ -211,7 +211,7 @@ jobs:
             --body "$(cat <<EOF
           ## Local-model code candidate
 
-          - Model: qwen2.5-coder:3b through Ollama on an isolated GitHub-hosted runner.
+          - Model: qwen2.5-coder:1.5b-instruct through Ollama on an isolated GitHub-hosted runner (8,192-token context; bounded output).
           - No Starimg, OpenRouter, Gemini or external LLM inference was used by this workflow.
           - Target SHA before edit: $base.
           - Candidate SHA: $candidate_sha.
