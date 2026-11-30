@@ -449,7 +449,7 @@ def normalize_hub_html(html):
     if not isinstance(html, str):
         raise ValueError("Qwen HTML payload must be a string")
     for tag in ("nav", "main", "aside"):
-        if not re.search(r"<" + tag + r"\\b", html, re.IGNORECASE):
+        if not re.search(r"<" + tag + r"\b", html, re.IGNORECASE):
             raise ValueError("generated HTML must include semantic " + tag + " landmark")
     labels = {
         "nav": "Workspace navigation",
@@ -457,7 +457,7 @@ def normalize_hub_html(html):
         "aside": "Workspace details",
     }
     for tag, label in labels.items():
-        pattern = r"<" + tag + r"\\b(?![^>]*\\baria-[a-z-]+\\s*=)"
+        pattern = r"<" + tag + r"\b(?![^>]*\baria-[a-z-]+\s*=)"
         html, count = re.subn(
             pattern,
             "<" + tag + ' aria-label="' + label + '"',
@@ -465,7 +465,7 @@ def normalize_hub_html(html):
             count=1,
             flags=re.IGNORECASE,
         )
-        if count == 0 and not re.search(r"<" + tag + r"\\b[^>]*\\baria-[a-z-]+\\s*=", html, re.IGNORECASE):
+        if count == 0 and not re.search(r"<" + tag + r"\b[^>]*\baria-[a-z-]+\s*=", html, re.IGNORECASE):
             raise ValueError("could not add an accessible name to the " + tag + " landmark")
 
     css = []
@@ -474,11 +474,11 @@ def normalize_hub_html(html):
     if not re.search(r"@media", html, re.IGNORECASE):
         css.append("@media(max-width:900px){body{padding:12px!important}nav,main,aside{box-sizing:border-box;width:auto!important;max-width:100%!important;position:static!important;margin-block:8px!important}}")
     if css:
-        styles = "\\n".join(css) + "\\n"
-        if re.search(r"</style\\s*>", html, re.IGNORECASE):
-            html = re.sub(r"</style\\s*>", lambda match: styles + match.group(0), html, count=1, flags=re.IGNORECASE)
-        elif re.search(r"</head\\s*>", html, re.IGNORECASE):
-            html = re.sub(r"</head\\s*>", "<style>" + styles + "</style>\\n</head>", html, count=1, flags=re.IGNORECASE)
+        styles = "\n".join(css) + "\n"
+        if re.search(r"</style\s*>", html, re.IGNORECASE):
+            html = re.sub(r"</style\s*>", lambda match: styles + match.group(0), html, count=1, flags=re.IGNORECASE)
+        elif re.search(r"</head\s*>", html, re.IGNORECASE):
+            html = re.sub(r"</head\s*>", "<style>" + styles + "</style>\n</head>", html, count=1, flags=re.IGNORECASE)
         else:
             raise ValueError("generated HTML has no head element for required accessibility CSS")
     return html
