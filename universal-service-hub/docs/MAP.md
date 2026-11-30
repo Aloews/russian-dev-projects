@@ -572,7 +572,8 @@ The verification system must reject each of these synthetic agent outputs:
 - No Starimg, OpenRouter, Gemini, FAL or other paid LLM fallback is enabled in the local route.
 - The local model cannot change workflow files, migrations, dependency manifests, credentials or production data. It emits a bounded source candidate; the separate verifier executes code checks.
 - Candidate publication uses a separate owner-scoped token after base-SHA, path, secret-pattern and tree-digest checks. It opens a draft PR before waiting for exact-head `pull_request` CI. It does not merge or deploy.
-- Corrected a further trigger defect: a push to the bootstrap branch was previously launching expensive Ollama inference after every workflow/script/test correction. The workflow now requires an explicit owner `/hub qwen run` comment or manual `workflow_dispatch`; ordinary branch pushes only run repository CI.
+- Corrected a further trigger defect: a push to the bootstrap branch was previously launching expensive Ollama inference after every workflow/script/test correction. Before the workflow is merged into the default branch, a local run is now triggered only by an owner-authored push commit whose message contains the literal `[USH-QWEN-RUN]`; ordinary pushes only run repository CI. After the workflow is available on the default branch, the owner-only `/hub qwen run` comment or `workflow_dispatch` can be used.
+- Local Qwen runs are serialized per bootstrap branch. A newer explicitly authorized run supersedes an obsolete in-flight attempt, avoiding a backlog of stale generations; full repository CI remains a separate workflow and is not cancelled by this model-run policy.
 - The legacy Starimg workflow is disabled by default; FAL is no longer an unrelated preflight dependency.
 
 ### Latest evidence and limits
