@@ -13,8 +13,8 @@ ROOT = Path(os.environ.get("TARGET_WORKDIR", "target")).resolve()
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:3b")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/chat")
 MAX_FILES = 6
-MAX_CONTEXT_CHARS = 16000
-MAX_FILE_CHARS = 3500
+MAX_CONTEXT_CHARS = 14000
+MAX_FILE_CHARS = 5000
 SOURCE_SUFFIXES = (
     ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
     ".go", ".java", ".kt", ".swift", ".cs", ".rb", ".php",
@@ -75,31 +75,97 @@ def scrub(text):
     text = re.sub(r"(?i)((?:api[_-]?key|token|password|secret)\s*[:=]\s*)['\"]?[^\s'\"]{8,}", r"\1[REDACTED]", text)
     return text
 
+def read_context(path, tokens):
+    """Read bounded, task-relevant windows from large files without losing late-file code."""
+    try:
+        p = ROOT / path
+        root = ROOT.resolve()
+        if not p.resolve().is_relative_to(root) or any(
+            (ROOT / Path(*Path(path).parts[:index])).is_symlink()
+            for index in range(1, len(Path(path).parts))
+        ):
+            return ""
+        if p.is_symlink() or not p.is_file() or p.stat().st_size > 100000:
+            return ""
+        content = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, RuntimeError):
+        return ""
+    if len(content) <= MAX_FILE_CHARS:
+        return content
+
+    stop = {
+        "about", "after", "also", "and", "are", "before", "between", "from",
+        "into", "only", "that", "them", "then", "this", "with", "without",
+        "must", "should", "would", "could", "have", "will", "when", "where",
+        "what", "which", "their", "there", "they", "your", "existing",
+        "preserve", "implement", "implementation", "current", "actual",
+    }
+    terms = {token for token in tokens if len(token) >= 4 and token not in stop}
+    if terms.intersection({"page", "dashboard", "root", "control-center"}):
+        terms.update({"router", "route", "html", "intoresponse", "healthz", "readyz"})
+    if terms.intersection({"endpoint", "api", "http", "handler"}):
+        terms.update({"router", "route", "get(", "post(", "put("})
+
+    lines = content.splitlines()
+    ranked = []
+    for index, line in enumerate(lines):
+        lowered = line.lower()
+        score = sum(3 for term in terms if term in lowered)
+        if score:
+            ranked.append((score, index))
+    if not ranked:
+        return content[:MAX_FILE_CHARS]
+
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    windows = [(0, min(18, len(lines) - 1))]
+    for _, index in ranked[:12]:
+        windows.append((max(0, index - 4), min(len(lines) - 1, index + 5)))
+    windows.sort()
+    merged = []
+    for start, end in windows:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+
+    chunks = []
+    total = 0
+    for start, end in merged:
+        excerpt = "".join(
+            f"{line_number}: {lines[line_number - 1]}\n"
+            for line_number in range(start + 1, end + 2)
+        )
+        marker = f"... lines {start + 1}-{end + 1} ...\n"
+        chunk = marker + excerpt
+        if total + len(chunk) > MAX_FILE_CHARS:
+            continue
+        chunks.append(chunk)
+        total += len(chunk)
+    return "\n".join(chunks) if chunks else content[:MAX_FILE_CHARS]
+
+
 def make_context(task, tracked):
     tokens = set(re.findall(r"[a-zA-Z0-9_/-]{3,}", task.lower()))
-    preferred = [
-        "docs/MAP.md", "docs/DELIVERY_PLAN.md", "docs/AI_AGENT_WORKFLOW.md",
-        "AGENTS.md", "README.md", "README.rst",
-    ]
-    candidates = [p for p in preferred if p in tracked]
+    preferred = ["docs/MAP.md", "AGENTS.md", "README.md"]
+    candidates = [path for path in preferred if path in tracked]
     ranked = []
     tracked_set = set(tracked)
     for path in tracked:
         if not allowed(path, tracked_set) or path in candidates:
             continue
-        body = read_text(path)
+        body = read_context(path, tokens)
         if not body:
             continue
         score = sum(4 for token in tokens if token in path.lower())
-        score += sum(1 for token in tokens if token in body[:18000].lower())
+        score += sum(1 for token in tokens if token in body[:MAX_FILE_CHARS].lower())
         if score:
             ranked.append((score, path))
     ranked.sort(key=lambda item: (-item[0], item[1]))
-    chosen = candidates + [p for _, p in ranked[:12]]
+    chosen = candidates + [path for _, path in ranked[:10]]
     chunks = []
     total = 0
     for path in chosen:
-        body = read_text(path)
+        body = read_text(path)[:1200] if path in candidates else read_context(path, tokens)
         if not body:
             continue
         chunk = f"\n--- FILE: {path} ---\n{scrub(body)}\n"
@@ -109,7 +175,9 @@ def make_context(task, tracked):
         total += len(chunk)
     verification = read_text("PRODUCT_FACTORY_VERIFICATION.md")
     if verification:
-        chunks.append("\n--- FAILED VERIFICATION EVIDENCE ---\n" + scrub(verification[:12000]))
+        evidence = "\n--- FAILED VERIFICATION EVIDENCE ---\n" + scrub(verification[:4000])
+        if total + len(evidence) <= MAX_CONTEXT_CHARS:
+            chunks.append(evidence)
     return "\n".join(chunks)
 
 EDIT_SCHEMA = {
@@ -186,7 +254,7 @@ def rejected_existing_file_context(answer):
                 pieces.append(current[start:end])
             excerpt = "\n[... occurrence context ...]\n".join(pieces)
         else:
-            excerpt = current[:12000] + "\n[FILE CONTENT TRUNCATED]\n"
+            excerpt = current[:5000] + "\n[FILE CONTENT TRUNCATED]\n"
         sections.append(
             "\n--- EXISTING FILE CONFLICT: " + path + " ---\n"
             + reason + "\n"
@@ -297,7 +365,7 @@ def main():
     skill = ""
     if skill_path:
         try:
-            skill = Path(skill_path).read_text(encoding="utf-8")[:7000]
+            skill = Path(skill_path).read_text(encoding="utf-8")[:2500]
         except (OSError, UnicodeError):
             print("::error::Pinned Caveman skill could not be loaded.")
             return 2
@@ -325,7 +393,7 @@ def main():
     reality_path = os.environ.get("REALITY_FIRST_SKILL_PATH", "")
     if reality_path:
         try:
-            reality_skill = Path(reality_path).read_text(encoding="utf-8")[:10000]
+            reality_skill = Path(reality_path).read_text(encoding="utf-8")[:3500]
         except (OSError, UnicodeError):
             print("::error::Reality-First Business skill could not be loaded.")
             return 2
@@ -345,7 +413,7 @@ def main():
         print("::error::Target AGENTS.md template path is missing.")
         return 2
     try:
-        target_agents_template = Path(template_path).read_text(encoding="utf-8")[:9000]
+        target_agents_template = Path(template_path).read_text(encoding="utf-8")[:3000]
     except (OSError, UnicodeError):
         print("::error::Target AGENTS.md template could not be loaded.")
         return 2
@@ -353,14 +421,12 @@ def main():
     if skill:
         system += "\n\nApply this Caveman skill to reduce prose only. Never compress code, paths, identifiers, errors, contracts, negations or tests:\n" + skill
     system += (
-        "\n\nYou are a coordinated Qwen2.5-Coder 3B engineering council. In ONE inference pass, "
-        "perform six explicitly separated roles: (1) architecture analyst, (2) product and user-journey analyst, "
-        "(3) security/privacy analyst, (4) QA/test analyst, (5) implementation engineer, and "
-        "(6) independent post-change reviewer. First reason through architecture, product, security and QA; "
-        "then make only the smallest coherent implementation changes; finally review your proposed changes "
-        "for regressions and missing tests. The 'review' field must contain concise findings for each role, "
-        "evidence-backed file references, acceptance criteria and any remaining unknowns. "
-        "Do not claim tests were run. Return only JSON matching the schema, including both review and edits."
+        "\n\nYou are one bounded local coding model, not a team of agents. "
+        "Inspect the supplied relevant source excerpts and choose one smallest behavior-changing implementation that satisfies the objective. "
+        "Check the directly relevant architecture, authorization/privacy risks and regression tests before editing, but do not simulate independent agents. "
+        "The 'review' field is an implementation self-check and evidence/unknowns summary, not an independent review or proof of testing. "
+        "Use exact unique old snippets for existing files and complete contents only for genuinely new files. "
+        "Do not claim tests were run. Return only JSON matching the supplied schema, including both review and edits."
     )
     messages = [
         {"role": "system", "content": system},
