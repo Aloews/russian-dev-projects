@@ -40,7 +40,12 @@ def git(*args, check=True, input_text=None):
 
 def allowed(path, tracked):
     path = path.replace("\\", "/")
-    if path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
+    if (
+        path.startswith("/")
+        or re.match(r"^[A-Za-z]:", path)
+        or any(ord(char) < 32 or ord(char) == 127 for char in path)
+        or any(part in (".", "..") for part in path.split("/"))
+    ):
         return False
     low = path.lower()
     parts = low.split("/")
