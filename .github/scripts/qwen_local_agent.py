@@ -566,14 +566,14 @@ def run_hub_html_shell(task, tracked):
         "The document must include the visible titles Universal Service Hub and Development Center."
     )
     user = (
-        "PRODUCT OBJECTIVE:\\n" + task + "\\n\\n"
-        "DESIGN BRIEF:\\n"
+        "PRODUCT OBJECTIVE:\n" + task + "\n\n"
+        "DESIGN BRIEF:\n"
         "Create a distinctive but calm, high-quality desktop-first responsive development workspace, not a generic admin dashboard. "
         "Use concise English labels, clear hierarchy, generous whitespace and an editorial grid. "
         "Use three navigation anchors: Overview, Projects and Tasks; clearly mark the workspace as an internal development shell. "
         "The main panel should explain that a live task flow is not connected yet rather than pretending a workflow exists. "
         "The right panel should explain what will become visible once authenticated task and audit APIs are wired. "
-        "All visible status must be phrased as a limitation or static explanation, never as live runtime state.\\n\\n"
+        "All visible status must be phrased as a limitation or static explanation, never as live runtime state.\n\n"
         "Return one JSON object with an html property containing the complete document. "
         "Do not include markers, code fences or any other keys."
     )
@@ -787,7 +787,7 @@ def main():
                         "Your previous JSON edit was rejected: " + validation_error + ". "
                         + correction
                         + existing_file_evidence
-                        + "\\nReturn only the corrected JSON schema."
+                        + "\nReturn only the corrected JSON schema."
                     )},
                 ])
                 continue
