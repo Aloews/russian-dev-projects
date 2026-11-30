@@ -470,6 +470,23 @@ p{color:var(--muted)}
         with self.assertRaisesRegex(ValueError, "only one html string"):
             agent.extract_hub_html(json.dumps({"html": 42}))
 
+    def test_normalize_hub_html_adds_missing_accessibility_and_responsive_basics(self):
+        html = self._valid_hub_html()
+        html = html.replace("a:focus-visible", "a:focus")
+        html = html.replace("@media(max-width:900px){.shell{grid-template-columns:1fr}aside{order:3}}", "")
+        html = html.replace('aria-label="Workspace navigation"', "")
+        html = html.replace('aria-labelledby="page-title"', "")
+        html = html.replace('aria-label="Workspace details"', "")
+
+        normalized = agent.normalize_hub_html(html)
+
+        self.assertIn(":focus-visible", normalized)
+        self.assertIn("@media", normalized)
+        self.assertIn('aria-label="Workspace navigation"', normalized)
+        self.assertIn('aria-label="Development Center"', normalized)
+        self.assertIn('aria-label="Workspace details"', normalized)
+        self.assertTrue(agent.validate_hub_html(normalized))
+
     def test_extract_hub_html_rejects_scripts_and_external_resources(self):
         base = self._valid_hub_html()
         with self.assertRaisesRegex(ValueError, "prohibited"):
