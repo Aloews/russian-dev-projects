@@ -1,7 +1,6 @@
-#!/usr/bin/env python3
 """Contract fixture for CI. This is not a real model and is never enabled in deployments."""
+import http.server
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 PLAN = {
@@ -27,7 +26,7 @@ PLAN = {
 }
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/healthz":
             self.send_error(404)
@@ -57,4 +56,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 11434), Handler).serve_forever()
+    http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Handler).serve_forever()
