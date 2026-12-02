@@ -576,6 +576,7 @@ An authenticated project owner can open the Development Center, submit a bounded
 - `GET /` — Development Center.
 - `POST /v1/projects/{project_id}/tasks` — create task and generate/persist a local structured plan.
 - `GET /v1/projects/{project_id}/tasks` and `GET /v1/projects/{project_id}/tasks/{task_id}` — project-scoped read-back.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/plan` — retry plan generation for a blocked task with no stored plan.
 - `POST /v1/projects/{project_id}/tasks/{task_id}/approvals` — append approved/denied decision; approval requires `budget_usd > 0`.
 - `POST /v1/projects/{project_id}/tasks/{task_id}/execute` — queue only after latest positive approval.
 - `GET /v1/projects/{project_id}/tasks/{task_id}/artifacts` — read durable result and SHA-256 checksum.

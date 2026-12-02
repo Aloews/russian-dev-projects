@@ -27,7 +27,12 @@ services:
       USH_RATE_LIMIT_PER_MINUTE: ${USH_RATE_LIMIT_PER_MINUTE:-120}
       HOST: 0.0.0.0
       PORT: 8000
+      USH_LOCAL_MODEL_BASE_URL: ${USH_LOCAL_MODEL_BASE_URL:-http://host.docker.internal:11434/v1}
+      USH_LOCAL_MODEL_NAME: ${USH_LOCAL_MODEL_NAME:-qwen2.5-coder:3b}
+      USH_LOCAL_MODEL_API_KEY: ${USH_LOCAL_MODEL_API_KEY:-}
       RUST_LOG: info
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy

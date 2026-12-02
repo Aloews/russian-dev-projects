@@ -3,7 +3,7 @@ use std::{collections::HashSet, net::IpAddr, time::Duration};
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
-    response::{Html, IntoResponse},
+    response::{Html, IntoResponse, Response},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -27,6 +27,8 @@ const MAX_ATTEMPTS: i32 = 3;
 const LEASE_SECONDS: i64 = 300;
 
 const HTML: &str = include_str!("../static/index.html");
+const CSS: &str = include_str!("../static/styles.css");
+const JS: &str = include_str!("../static/app.js");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -361,10 +363,27 @@ pub(super) async fn index() -> impl IntoResponse {
     response.headers_mut().insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
-            "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         ),
     );
     response
+}
+
+
+fn static_asset(content: &'static str, content_type: &'static str) -> Response {
+    let mut response = content.into_response();
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+    response
+}
+
+pub(super) async fn styles() -> Response {
+    static_asset(CSS, "text/css; charset=utf-8")
+}
+
+pub(super) async fn script() -> Response {
+    static_asset(JS, "text/javascript; charset=utf-8")
 }
 
 pub(super) async fn create_task(

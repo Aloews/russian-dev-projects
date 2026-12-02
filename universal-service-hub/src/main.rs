@@ -1252,6 +1252,8 @@ async fn main() -> anyhow::Result<()> {
     r0::start_worker(state.clone());
     let app = Router::new()
         .route("/", get(r0::index))
+        .route("/assets/styles.css", get(r0::styles))
+        .route("/assets/app.js", get(r0::script))
         .route("/v1/projects/{project_id}/tasks", get(r0::list_tasks).post(r0::create_task))
         .route("/v1/projects/{project_id}/tasks/{task_id}", get(r0::get_task))
         .route("/v1/projects/{project_id}/tasks/{task_id}/plan", post(r0::retry_plan))
