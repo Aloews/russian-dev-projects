@@ -652,7 +652,7 @@ pub(super) async fn queue_execution(
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "execution_transaction_failed"))?;
     let row = sqlx::query(
         "SELECT t.status,t.plan,a.decision,a.approved_budget_usd,a.execution_mode,a.max_billable_usd \
-         FROM ush_tasks t JOIN LATERAL ( \
+         FROM ush_tasks t LEFT JOIN LATERAL ( \
              SELECT decision,approved_budget_usd,execution_mode,max_billable_usd \
              FROM ush_task_approvals WHERE task_id=t.id ORDER BY created_at DESC,id DESC LIMIT 1 \
          ) a ON TRUE WHERE t.id=$1 AND t.project_id=$2 FOR UPDATE OF t"
@@ -662,12 +662,13 @@ pub(super) async fn queue_execution(
     .ok_or(error(StatusCode::NOT_FOUND, "task_or_approval_not_found"))?;
     let status: String = row.get("status");
     let plan: Option<Value> = row.get("plan");
-    let decision: String = row.get("decision");
-    let budget: f64 = row.get("approved_budget_usd");
-    let mode: String = row.get("execution_mode");
-    let max_billable: f64 = row.get("max_billable_usd");
-    if status != "approved" || plan.is_none() || decision != "approved"
-        || !budget.is_finite() || budget <= 0.0 || mode != "local_non_billable" || max_billable != 0.0
+    let decision: Option<String> = row.get("decision");
+    let budget: Option<f64> = row.get("approved_budget_usd");
+    let mode: Option<String> = row.get("execution_mode");
+    let max_billable: Option<f64> = row.get("max_billable_usd");
+    if status != "approved" || plan.is_none() || decision.as_deref() != Some("approved")
+        || budget.is_none_or(|value| !value.is_finite() || value <= 0.0)
+        || mode.as_deref() != Some("local_non_billable") || max_billable != Some(0.0)
     {
         return Err(error(StatusCode::CONFLICT, "positive_local_budget_approval_required"));
     }
