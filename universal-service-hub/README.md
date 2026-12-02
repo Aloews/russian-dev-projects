@@ -166,18 +166,18 @@ Rate-limit fingerprint rows idle for 24 hours are pruned at startup and hourly. 
 
 ## R0 Development Center — code candidate, verification pending
 
-The current R0 implementation branch adds a same-origin Development Center at \`/\` and a project-scoped task API:
+The current R0 implementation branch adds a same-origin Development Center at `/` and a project-scoped task API:
 
-- \`POST /v1/projects/{project_id}/tasks\` — persist a request and obtain a schema-validated plan from the explicitly configured local model.
-- \`GET /v1/projects/{project_id}/tasks\` and \`GET /v1/projects/{project_id}/tasks/{task_id}\` — read tasks, plans, attempts and event history from PostgreSQL.
-- \`POST /v1/projects/{project_id}/tasks/{task_id}/plan\` — retry planning for a blocked task that has no stored plan.
-- \`POST /v1/projects/{project_id}/tasks/{task_id}/approvals\` — append an owner decision. An approval requires a positive USD ceiling.
-- \`POST /v1/projects/{project_id}/tasks/{task_id}/execute\` — queue only a task with the latest positive approval.
-- \`GET /v1/projects/{project_id}/tasks/{task_id}/artifacts\` — read the persisted Markdown result and SHA-256 checksum.
+- `POST /v1/projects/{project_id}/tasks` — persist a request and obtain a schema-validated plan from the explicitly configured local model.
+- `GET /v1/projects/{project_id}/tasks` and `GET /v1/projects/{project_id}/tasks/{task_id}` — read tasks, plans, attempts and event history from PostgreSQL.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/plan` — retry planning for a blocked task that has no stored plan.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/approvals` — append an owner decision. An approval requires a positive USD ceiling.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/execute` — queue only a task with the latest positive approval.
+- `GET /v1/projects/{project_id}/tasks/{task_id}/artifacts` — read the persisted Markdown result and SHA-256 checksum.
 
-R0's execution mode is fixed to \`local_non_billable\`. The positive approved budget is recorded as a decision ceiling; \`max_billable_usd\` and the task's \`actual_billable_usd\` are constrained to zero. This increment does not call paid providers or permit shell, Git, arbitrary tools, repository mutation or external account changes.
+R0's execution mode is fixed to `local_non_billable`. The positive approved budget is recorded as a decision ceiling; `max_billable_usd` and the task's `actual_billable_usd` are constrained to zero. This increment does not call paid providers or permit shell, Git, arbitrary tools, repository mutation or external account changes.
 
-Configure an OpenAI-compatible local inference endpoint with \`USH_LOCAL_MODEL_BASE_URL\`, \`USH_LOCAL_MODEL_NAME\` and optional \`USH_LOCAL_MODEL_API_KEY\`. Only HTTP endpoints on loopback or \`host.docker.internal\` with a \`/v1\` path are accepted. The Compose example maps \`host.docker.internal\` to the host gateway. A missing or unreachable local model blocks planning/execution; the Hub does not silently fall back to a cloud provider.
+Configure an OpenAI-compatible local inference endpoint with `USH_LOCAL_MODEL_BASE_URL`, `USH_LOCAL_MODEL_NAME` and optional `USH_LOCAL_MODEL_API_KEY`. Only HTTP endpoints on loopback or `host.docker.internal` with a `/v1` path are accepted. The Compose example maps `host.docker.internal` to the host gateway. A missing or unreachable local model blocks planning/execution; the Hub does not silently fall back to a cloud provider.
 
 The token entered in the Development Center is held in tab memory only. It is not stored in browser localStorage or cookies; re-enter it after a page reload. The API checks project scope and the existing owner/operator/viewer roles. PostgreSQL RLS, customer sign-in/MFA and a multi-process queue control plane are not claimed as implemented by R0.
 

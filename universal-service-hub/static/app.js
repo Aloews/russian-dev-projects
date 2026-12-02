@@ -48,6 +48,13 @@
     if (task.plan && task.plan.summary) card.append(makeNode("p", task.plan.summary, "summary"));
     if (task.failure_code) card.append(makeNode("p", "Blocked / failed: " + task.failure_code, "failure"));
 
+    if (task.prompt) {
+      const requestDetails = makeNode("details");
+      requestDetails.append(makeNode("summary", "Original task request"));
+      requestDetails.append(makeNode("pre", task.prompt));
+      card.append(requestDetails);
+    }
+
     if (task.plan) {
       const details = makeNode("details");
       details.append(makeNode("summary", "Structured plan · " + task.plan.steps.length + " steps"));

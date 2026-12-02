@@ -312,6 +312,7 @@ fn task_value(row: &PgRow) -> Value {
     json!({
         "id": row.get::<String,_>("id"),
         "title": row.get::<String,_>("title"),
+        "prompt": row.get::<String,_>("prompt"),
         "status": row.get::<String,_>("status"),
         "plan": row.get::<Option<Value>,_>("plan"),
         "failure_code": row.get::<Option<String>,_>("failure_code"),
@@ -327,7 +328,7 @@ fn task_value(row: &PgRow) -> Value {
 }
 
 const SNAPSHOT_SQL: &str = "\
-SELECT t.id,t.title,t.status,t.plan,t.failure_code,t.local_model,t.attempt_count,t.max_attempts,\
+SELECT t.id,t.title,t.prompt,t.status,t.plan,t.failure_code,t.local_model,t.attempt_count,t.max_attempts,\
        t.actual_billable_usd,t.created_at,t.updated_at,t.completed_at,\
        a.decision AS approval_decision,a.approved_budget_usd,a.execution_mode \
 FROM ush_tasks t LEFT JOIN LATERAL ( \
@@ -839,7 +840,7 @@ async fn finish_failure(
     let mut tx = state.db.begin().await.map_err(|err| err.to_string())?;
     let update = sqlx::query(
         "UPDATE ush_tasks SET status=$1,failure_code=$2,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=NOW() \
-         WHERE id=$3 AND project_id=$4 AND status='running' AND lease_token=$5"
+         WHERE id=$3 AND project_id=$4 AND status='running' AND lease_token=$5 AND lease_expires_at>NOW()"
     )
     .bind(next).bind(code).bind(&item.task_id).bind(&item.project_id).bind(&item.lease_token)
     .execute(&mut *tx).await.map_err(|err| err.to_string())?;
@@ -880,7 +881,7 @@ async fn finish_success(
     let updated = sqlx::query(
         "UPDATE ush_tasks SET status='succeeded',failure_code=NULL,actual_billable_usd=0, \
          lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,completed_at=NOW(),updated_at=NOW() \
-         WHERE id=$1 AND project_id=$2 AND status='running' AND lease_token=$3"
+         WHERE id=$1 AND project_id=$2 AND status='running' AND lease_token=$3 AND lease_expires_at>NOW()"
     )
     .bind(&item.task_id).bind(&item.project_id).bind(&item.lease_token)
     .execute(&mut *tx).await.map_err(|err| err.to_string())?;

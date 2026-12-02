@@ -618,12 +618,12 @@ An authenticated project owner can open the Development Center, submit a bounded
 
 ### R0 implementation snapshot — IN PROGRESS (2026-12-02)
 
-- Implementation branch: \`r0/development-center-vertical-slice-20261202\`, based on main \`e1aafa5dff980ea35ba34d9ba80158edb59dcf26\`.
+- Implementation branch: `r0/development-center-vertical-slice-20261202`, based on main `e1aafa5dff980ea35ba34d9ba80158edb59dcf26`.
 - Added Rust R0 module and routes for project-scoped tasks, bounded local-model plans, positive budget approvals, non-billable queueing, attempt/event history and content-addressed artifacts.
-- Added SQLx migration \`0003_r0_development_center.sql\` for tasks, approvals, attempts, events and artifacts.
+- Added SQLx migration `0003_r0_development_center.sql` for tasks, approvals, attempts, events and artifacts.
 - Added a same-origin static Development Center UI with a no-store policy and self-hosted CSS/JS; bearer credentials remain in tab memory.
-- Added a single-process Tokio worker using PostgreSQL \`FOR UPDATE SKIP LOCKED\`, expiring leases and fencing tokens. It has no shell, Git or general-purpose tool execution.
-- Added a local-only OpenAI-compatible adapter. Its endpoint is restricted to loopback or \`host.docker.internal\`; cloud fallback is disabled.
+- Added a single-process Tokio worker using PostgreSQL `FOR UPDATE SKIP LOCKED`, expiring leases and fencing tokens. It has no shell, Git or general-purpose tool execution.
+- Added a local-only OpenAI-compatible adapter. Its endpoint is restricted to loopback or `host.docker.internal`; cloud fallback is disabled.
 - Added a deterministic CI protocol fixture and runtime smoke scenario covering read-after-write, approval-before-execution, zero-budget rejection, cross-project denial, artifact checksum, audit redaction and stale-lease recovery after container restart.
 - **Not yet verified:** the new branch has not completed exact-head CI at the time this note is written. The CI fixture does not establish real local-model quality/availability. No production deployment or database migration was performed.
 - **Known R0 limits:** project authorization is checked in the API; PostgreSQL RLS is not yet implemented. There is one polling worker per runtime process. There is no arbitrary script/repository execution, no customer SSO/MFA and no production release.

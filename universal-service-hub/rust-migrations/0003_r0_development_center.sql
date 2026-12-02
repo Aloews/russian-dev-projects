@@ -21,8 +21,8 @@ CREATE TABLE IF NOT EXISTS ush_tasks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CHECK (
-        (status = 'running' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
-        OR (status <> 'running' AND lease_token IS NULL AND lease_expires_at IS NULL)
+        (status = 'running' AND lease_owner IS NOT NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
+        OR (status <> 'running' AND lease_owner IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL)
     )
 );
 
@@ -38,11 +38,12 @@ CREATE TABLE IF NOT EXISTS ush_task_approvals (
     project_id VARCHAR(80) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     actor VARCHAR(200) NOT NULL,
     decision VARCHAR(12) NOT NULL CHECK (decision IN ('approved','denied')),
-    approved_budget_usd DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (approved_budget_usd >= 0),
+    approved_budget_usd DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (approved_budget_usd BETWEEN 0 AND 100000),
     execution_mode VARCHAR(32) NOT NULL CHECK (execution_mode = 'local_non_billable'),
     max_billable_usd DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (max_billable_usd = 0),
     note VARCHAR(500),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK ((decision='approved' AND approved_budget_usd>0) OR (decision='denied' AND approved_budget_usd=0))
 );
 CREATE INDEX IF NOT EXISTS ix_ush_task_approvals_latest
     ON ush_task_approvals(task_id, created_at DESC, id DESC);
@@ -83,7 +84,13 @@ CREATE TABLE IF NOT EXISTS ush_task_artifacts (
     kind VARCHAR(32) NOT NULL CHECK (kind = 'result'),
     mime_type VARCHAR(80) NOT NULL CHECK (mime_type = 'text/markdown'),
     content TEXT NOT NULL CHECK (length(content) <= 32000),
-    sha256 VARCHAR(64) NOT NULL,
+    sha256 VARCHAR(64) NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_ush_task_artifacts_project
+    ON ush_task_artifacts(project_id, task_id, created_at);
+),
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
