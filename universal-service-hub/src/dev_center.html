@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Universal Service Hub — Development Center</title>
+  <style>
+    :root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e8edf5;background:#0b0f16;font-synthesis:none}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 75% -10%,#1d3345 0,transparent 42%),#0b0f16}
+    .shell{max-width:1160px;margin:0 auto;padding:42px 28px 72px}
+    header{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;padding-bottom:30px;border-bottom:1px solid #26313e}
+    .eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#84a8c8;font-weight:700}
+    h1{font-size:clamp(30px,5vw,48px);letter-spacing:-.045em;line-height:1.03;margin:12px 0 10px;font-weight:650}
+    .lede{color:#a7b3c2;max-width:650px;line-height:1.6;margin:0}
+    .state{border:1px solid #314151;border-radius:999px;padding:8px 12px;color:#a8c1d9;font-size:12px;white-space:nowrap}
+    .columns{display:grid;grid-template-columns:minmax(290px,380px) minmax(0,1fr);gap:22px;margin-top:24px}
+    .panel{background:linear-gradient(145deg,#121a24,#101720);border:1px solid #263341;border-radius:18px;padding:22px;box-shadow:0 18px 50px #0003}
+    h2{font-size:15px;letter-spacing:.02em;margin:0 0 18px;color:#e8edf5}
+    label{display:block;color:#9eafbf;font-size:12px;margin:16px 0 7px}
+    input,textarea{width:100%;border:1px solid #344454;border-radius:10px;background:#0c131c;color:#edf4fb;padding:12px 13px;font:inherit;font-size:13px;outline:none}
+    input:focus,textarea:focus{border-color:#7baed0;box-shadow:0 0 0 3px #79acd022}
+    textarea{min-height:105px;resize:vertical;line-height:1.5}
+    button{border:0;border-radius:10px;padding:12px 16px;background:#b9d7ed;color:#102031;font-weight:700;font-size:13px;cursor:pointer}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    .secondary{background:#243647;color:#d4e5f2}
+    .wide{width:100%;margin-top:16px}
+    .muted{color:#8495a7;font-size:12px;line-height:1.5}
+    .notice{border-left:2px solid #6c95b5;padding:10px 12px;background:#111e2a;color:#aebdca;font-size:12px;line-height:1.5;margin-top:16px}
+    .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:16px}
+    #message{min-height:18px;color:#a8c1d9;font-size:12px;margin:0 0 12px}
+    .task{border:1px solid #283746;border-radius:13px;background:#0d151e;padding:16px;margin-top:12px}
+    .task-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+    .task h3{margin:0 0 7px;font-size:14px;color:#eef4f9}
+    .task p{margin:0;color:#9eafbf;font-size:12px;line-height:1.55}
+    .pill{border:1px solid #3b5368;border-radius:999px;padding:4px 8px;color:#a9c5dc;font-size:10px;white-space:nowrap}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#091018;border-radius:9px;padding:12px;color:#b9c9d8;font-size:11px;line-height:1.5;max-height:300px;overflow:auto}
+    .task-actions{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+    .task-actions input{max-width:130px}
+    @media(max-width:820px){.shell{padding:28px 16px 52px}.columns{grid-template-columns:1fr}header{flex-direction:column}.state{white-space:normal}}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <div class="eyebrow">Universal Service Hub / Internal Control Plane</div>
+        <h1>Development Center</h1>
+        <p class="lede">Create a scoped task, ask the configured local model for a dependency-ordered plan, and verify that the plan is stored in PostgreSQL.</p>
+      </div>
+      <div class="state" id="connection">Not connected</div>
+    </header>
+    <div class="columns">
+      <section class="panel">
+        <h2>Workspace connection</h2>
+        <label for="token">Owner or administrator API token</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer token (not stored)">
+        <label for="project">Project ID</label>
+        <input id="project" autocomplete="off" spellcheck="false" placeholder="registered-project-id">
+        <button id="load" class="secondary wide" type="button">Load persisted tasks</button>
+        <div class="notice">The token remains in this page's memory only. Use a project owner token for the selected project; an administrator token can access registered projects.</div>
+        <h2 style="margin-top:28px">New task</h2>
+        <label for="title">Task title</label>
+        <input id="title" maxlength="160" placeholder="One bounded outcome">
+        <label for="description">Description and constraints</label>
+        <textarea id="description" maxlength="12000" placeholder="Describe the requested outcome, repository scope, constraints and non-goals."></textarea>
+        <label for="criteria">Acceptance criteria (one per line)</label>
+        <textarea id="criteria" placeholder="A measurable result exists&#10;The result can be read after reload"></textarea>
+        <button id="create" class="wide" type="button">Create task and generate plan</button>
+        <p class="muted" style="margin:12px 0 0">Planning uses only the configured local Ollama endpoint. If it is unavailable or returns an invalid plan, the task remains a draft. No paid provider fallback is attempted.</p>
+      </section>
+      <section class="panel">
+        <div class="toolbar">
+          <h2 style="margin:0;flex:1">Persisted task ledger</h2>
+          <button id="refresh" class="secondary" type="button">Refresh</button>
+        </div>
+        <p id="message" aria-live="polite">Connect to a project to read its task ledger.</p>
+        <div id="tasks" aria-live="polite"></div>
+        <div class="notice">Budget approval stores an explicit positive USD ceiling. Execution remains disabled in this slice: no worker, external action or spend is started from this screen.</div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const connection = byId("connection");
+    const message = byId("message");
+    const taskList = byId("tasks");
+    function credentials() {
+      const token = byId("token").value.trim();
+      const project = byId("project").value.trim();
+      if (!token || !project) throw new Error("Enter an API token and project ID.");
+      return { token, project };
+    }
+    async function api(path, options = {}) {
+      const { token } = credentials();
+      const response = await fetch(path, {
+        ...options,
+        headers: {
+          "Authorization": "Bearer " + token,
+          "Content-Type": "application/json",
+          ...(options.headers || {})
+        }
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+      return data;
+    }
+    function renderTasks(tasks) {
+      taskList.replaceChildren();
+      if (!tasks.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "No tasks have been persisted for this project.";
+        taskList.append(empty);
+        return;
+      }
+      for (const task of tasks) {
+        const card = document.createElement("article");
+        card.className = "task";
+        const head = document.createElement("div");
+        head.className = "task-head";
+        const title = document.createElement("div");
+        const h3 = document.createElement("h3");
+        h3.textContent = task.title;
+        const description = document.createElement("p");
+        description.textContent = task.description;
+        title.append(h3, description);
+        const status = document.createElement("span");
+        status.className = "pill";
+        status.textContent = task.status;
+        head.append(title, status);
+        card.append(head);
+        if (task.plan) {
+          const summary = document.createElement("p");
+          summary.style.marginTop = "12px";
+          summary.textContent = task.plan.summary + " · " + task.plan.model;
+          const pre = document.createElement("pre");
+          pre.textContent = JSON.stringify(task.plan.steps, null, 2);
+          card.append(summary, pre);
+        }
+        const budget = document.createElement("p");
+        budget.className = "muted";
+        budget.style.marginTop = "10px";
+        budget.textContent = task.budget.approved_at
+          ? "Approved ceiling: " + task.budget.max_spend_micros + " micro-USD"
+          : "Budget: not approved";
+        card.append(budget);
+        if (task.status === "draft") {
+          const actions = document.createElement("div");
+          actions.className = "task-actions";
+          const generate = document.createElement("button");
+          generate.className = "secondary";
+          generate.type = "button";
+          generate.textContent = "Generate local plan";
+          generate.addEventListener("click", async () => {
+            generate.disabled = true;
+            message.textContent = "Requesting a plan from the configured local model…";
+            try {
+              await api("/v1/projects/" + encodeURIComponent(task.project_id) + "/tasks/" + encodeURIComponent(task.id) + "/plan", {
+                method: "POST",
+                body: "{}"
+              });
+              message.textContent = "Plan generated and persisted. Reloading from the API.";
+            } catch (error) {
+              message.textContent = error.message;
+            }
+            await loadTasks();
+          });
+          actions.append(generate);
+          card.append(actions);
+        }
+        if (task.status === "planned") {
+          const actions = document.createElement("div");
+          actions.className = "task-actions";
+          const cap = document.createElement("input");
+          cap.type = "number";
+          cap.min = "0.01";
+          cap.step = "0.01";
+          cap.placeholder = "USD cap";
+          cap.setAttribute("aria-label", "Positive USD budget ceiling");
+          const approve = document.createElement("button");
+          approve.className = "secondary";
+          approve.type = "button";
+          approve.textContent = "Approve budget";
+          approve.addEventListener("click", async () => {
+            try {
+              const amount = Number(cap.value);
+              if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter a positive USD ceiling.");
+              const maxSpend = Math.round(amount * 1000000);
+              if (!Number.isSafeInteger(maxSpend) || maxSpend <= 0) throw new Error("Budget ceiling is outside the supported range.");
+              await api("/v1/projects/" + encodeURIComponent(task.project_id) + "/tasks/" + encodeURIComponent(task.id) + "/budget-approval", {
+                method: "POST",
+                body: JSON.stringify({ approved: true, max_spend_micros: maxSpend, currency: "USD" })
+              });
+              message.textContent = "Budget ceiling persisted. No execution or spend was started.";
+              await loadTasks();
+            } catch (error) {
+              message.textContent = error.message;
+            }
+          });
+          actions.append(cap, approve);
+          card.append(actions);
+        }
+        taskList.append(card);
+      }
+    }
+    async function loadTasks() {
+      try {
+        const { project } = credentials();
+        const tasks = await api("/v1/projects/" + encodeURIComponent(project) + "/tasks");
+        renderTasks(tasks);
+        connection.textContent = "Authenticated project scope";
+        message.textContent = tasks.length + " task(s) read from PostgreSQL.";
+      } catch (error) {
+        connection.textContent = "Connection failed";
+        message.textContent = error.message;
+      }
+    }
+    byId("load").addEventListener("click", loadTasks);
+    byId("refresh").addEventListener("click", loadTasks);
+    byId("create").addEventListener("click", async () => {
+      try {
+        const { project } = credentials();
+        const acceptance = byId("criteria").value.split("\n").map((value) => value.trim()).filter(Boolean);
+        const task = await api("/v1/projects/" + encodeURIComponent(project) + "/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            title: byId("title").value,
+            description: byId("description").value,
+            acceptance_criteria: acceptance,
+            idempotency_key: crypto.randomUUID()
+          })
+        });
+        message.textContent = "Task " + task.id + " persisted. Requesting a local-model plan…";
+        try {
+          await api("/v1/projects/" + encodeURIComponent(project) + "/tasks/" + encodeURIComponent(task.id) + "/plan", {
+            method: "POST",
+            body: "{}"
+          });
+          message.textContent = "Plan generated and persisted. Reloading from the API.";
+        } catch (error) {
+          message.textContent = "Task persisted as " + task.status + "; planning did not complete: " + error.message;
+        }
+        await loadTasks();
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    });
+  </script>
+</body>
+</html>

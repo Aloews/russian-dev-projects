@@ -60,3 +60,21 @@ Provider adapters currently support OpenAI-compatible chat, Anthropic Messages a
 - Network egress firewall, backup/restore rehearsal, staged rollout and rollback.
 
 Production cutover remains blocked until the exact release SHA passes CI, migration compatibility is tested against the target database, provider live smoke tests pass, budgets are configured, and rollback is rehearsed.
+ 
+## R0 task planning candidate
+
+The current R0 candidate adds a browser Development Center at GET / and these authenticated project-owner/admin routes:
+
+- POST /v1/projects/{project_id}/tasks — create a task with bounded title, description, acceptance criteria and an idempotency key.
+- GET /v1/projects/{project_id}/tasks and GET /v1/projects/{project_id}/tasks/{task_id} — read the project-scoped task ledger and plan from PostgreSQL.
+- POST /v1/projects/{project_id}/tasks/{task_id}/plan — call only a configured local Ollama-compatible endpoint and validate a dependency-ordered JSON plan before atomically storing plan summary and normalized steps.
+- POST /v1/projects/{project_id}/tasks/{task_id}/budget-approval — persist an explicit positive USD ceiling; repeated identical approval is idempotent.
+
+Optional local inference settings:
+
+- USH_LOCAL_MODEL_URL=http://host.docker.internal:11434
+- USH_LOCAL_MODEL_NAME=<installed-local-model-id>
+
+The API accepts only HTTP loopback or the explicitly named local Docker host/sidecar bridge on port 11434. There is no cloud-provider fallback. Missing configuration, unreachable inference or malformed model output fails closed and leaves the task as a draft. The model may only create zero-cost plan steps; this slice does not execute work or invoke any provider.
+
+A CI-only deterministic HTTP fixture verifies the adapter contract, API authorization, PostgreSQL persistence/read-back and idempotency. It is not a real LLM. Real local-model inference, isolated worker execution, artifact/result recovery after restart and full browser E2E remain separate acceptance gates. This candidate is not the complete R0 release.

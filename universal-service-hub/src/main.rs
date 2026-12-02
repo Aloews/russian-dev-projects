@@ -19,6 +19,8 @@ use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing::{error, info};
 use uuid::Uuid;
 
+mod tasks;
+
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
@@ -1248,6 +1250,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let state = AppState { db, admin_token: Arc::new(admin_token), http, infisical, rate_limit_per_minute };
     let app = Router::new()
+        .merge(tasks::router())
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/v1/projects", get(list_projects).post(create_project))

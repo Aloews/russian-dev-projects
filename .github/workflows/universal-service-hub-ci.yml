@@ -272,3 +272,97 @@ jobs:
             exit 1
           fi
           grep -q "Infisical backend requires" /tmp/ush-production-guard.log
+
+      - name: R0 task-plan API and PostgreSQL contract smoke
+        env:
+          USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
+        run: |
+          set -eu
+          python3 scripts/mock_local_ollama.py >/tmp/ush-local-model-fixture.log 2>&1 &
+          model_pid=$!
+          trap 'docker stop ush-r0-smoke >/dev/null 2>&1 || true; kill "$model_pid" >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:11434/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:11434/healthz >/dev/null
+          docker run -d --rm --name ush-r0-smoke --network host \
+            -e USH_API_TOKEN="$USH_API_TOKEN" \
+            -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
+            -e USH_RATE_LIMIT_PER_MINUTE=1000 \
+            -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
+            -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
+            -e PORT=18001 \
+            universal-service-hub:test >/dev/null
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18001/readyz >/dev/null; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = "1"
+          curl -fsS http://127.0.0.1:18001/ | grep -q "Development Center"
+
+          curl_admin() {
+            curl "$@" -H "Authorization: Bearer $USH_API_TOKEN" -H "Content-Type: application/json"
+          }
+          curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects \
+            -d '{"id":"r0-smoke-project","name":"R0 smoke project","allowed_capabilities":["ai.chat"],"allowed_provider_ids":[]}' >/dev/null
+          owner=$(curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tokens \
+            -d '{"name":"r0-owner","role":"owner"}')
+          owner_token=$(printf '%s' "$owner" | jq -r '.token')
+          echo "::add-mask::$owner_token"
+          curl_owner() {
+            curl "$@" -H "Authorization: Bearer $owner_token" -H "Content-Type: application/json"
+          }
+
+          task_body='{"title":"Verify task plan persistence","description":"Create a bounded project task, obtain a structured plan from the local planning adapter, and verify PostgreSQL read-after-write.","acceptance_criteria":["The task is stored under the selected project.","The plan steps are stored and readable after the planning request."],"idempotency_key":"r0-task-plan-001"}'
+          task=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
+          task_id=$(printf '%s' "$task" | jq -r '.id')
+          test "$(printf '%s' "$task" | jq -r '.status')" = "draft"
+          duplicate=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
+          test "$(printf '%s' "$duplicate" | jq -r '.id')" = "$task_id"
+          changed_body='{"title":"Different task","description":"Different request payload","acceptance_criteria":["different"],"idempotency_key":"r0-task-plan-001"}'
+          conflict=$(curl_owner -sS -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$changed_body")
+          test "$conflict" = "409"
+
+          curl_owner -fsS -X POST "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/plan" -d '{}' \
+            | jq -e '.status == "planned" and .plan.model == "ush-ci-fixture" and (.plan.steps | length == 2)' >/dev/null
+          curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id" \
+            | jq -e '.status == "planned" and .plan.summary != null and .plan.steps[1].depends_on[0] == "inspect"' >/dev/null
+          curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks" \
+            | jq -e 'length == 1' >/dev/null
+
+          viewer=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tokens \
+            -d '{"name":"r0-viewer","role":"viewer"}')
+          viewer_token=$(printf '%s' "$viewer" | jq -r '.token')
+          echo "::add-mask::$viewer_token"
+          viewer_status=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $viewer_token" \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks")
+          test "$viewer_status" = "403"
+
+          curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects \
+            -d '{"id":"r0-other-project","name":"Other project","allowed_capabilities":["ai.chat"],"allowed_provider_ids":[]}' >/dev/null
+          other=$(curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-other-project/tokens \
+            -d '{"name":"other-owner","role":"owner"}')
+          other_token=$(printf '%s' "$other" | jq -r '.token')
+          echo "::add-mask::$other_token"
+          cross_project=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $other_token" \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
+          test "$cross_project" = "403"
+
+          premature=$(curl_owner -sS -o /dev/null -w "%{http_code}" -X POST \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
+            -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}')
+          test "$premature" = "409"
+          curl_owner -fsS -X POST \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
+            -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}' \
+            | jq -e '.status == "approved" and .budget.max_spend_micros == 10000 and .budget.currency == "USD"' >/dev/null
+          repeated_approval=$(curl_owner -fsS -X POST \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
+            -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}')
+          test "$(printf '%s' "$repeated_approval" | jq -r '.status')" = "approved"
+          echo "R0 API contract smoke passed; model response came from a CI fixture, not real inference."
+

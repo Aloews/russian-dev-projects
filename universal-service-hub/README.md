@@ -27,7 +27,7 @@ bash scripts/dev-up.sh
 
 This creates local-only credentials in .env.local, starts PostgreSQL 17 and the Hub, applies SQLx migrations, and checks database readiness plus authenticated API access. The API is available at http://localhost:8000. See docs/OPERATIONS.md for shutdown, direct Rust development and deployment configuration.
 
-The Python/FastAPI files remain a compatibility/reference implementation; they are not the production container entrypoint. The current Hub is an authenticated HTTP API, not a browser-based management UI; the health/readiness URLs are directly viewable in a browser, while administrative operations use the API token.
+The Python/FastAPI files remain a compatibility/reference implementation; they are not the production container entrypoint. The R0 candidate adds a browser Development Center at GET / for project-scoped task intake and task-ledger read-back. The token is held in page memory only and is not saved in browser storage. The page does not execute tasks: the isolated worker, durable artifact/result persistence and restart-recovery path remain outstanding.
 
 ## API
 
@@ -162,3 +162,9 @@ The separate Autonomous Product Factory workflow orchestrates work in target pro
 The Rust runtime enforces a PostgreSQL-backed fixed-window rate limit per authenticated bearer token. Default: 120 requests per minute. Configure `USH_RATE_LIMIT_PER_MINUTE` between 1 and 10000. Exceeded limits return HTTP 429 and `Retry-After: 60`. This does not replace unauthenticated IP-level throttling at the edge.
 
 Rate-limit fingerprint rows idle for 24 hours are pruned at startup and hourly. This keeps the limiter's metadata table from retaining inactive token fingerprints indefinitely.
+ 
+## R0 Development Center candidate
+
+The candidate introduces project-scoped task creation and idempotent request handling, local Ollama-compatible structured planning, PostgreSQL persistence for plan steps, read-after-write endpoints and explicit positive USD budget approval. It has no paid-provider fallback. See RUST_RUNTIME.md for the routes and local-model configuration.
+
+A green CI fixture test is contract evidence only; it is not proof that a real Qwen model is installed or running. The R0 browser journey is incomplete until real local inference, an isolated bounded worker, durable artifact/result persistence, worker restart recovery and browser E2E all pass on the exact candidate SHA.
