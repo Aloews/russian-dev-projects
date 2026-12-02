@@ -2,7 +2,7 @@ use std::{collections::HashSet, net::IpAddr, time::Duration};
 
 use axum::{
     extract::{Path, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{Html, IntoResponse},
     Json,
 };
@@ -356,10 +356,10 @@ async fn authorize_reader(state: &AppState, headers: &HeaderMap, project_id: &st
 pub(super) async fn index() -> impl IntoResponse {
     let mut response = Html(HTML).into_response();
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+    response.headers_mut().insert(HeaderName::from_static("referrer-policy"), HeaderValue::from_static("no-referrer"));
     response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
+        HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
             "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         ),
@@ -454,6 +454,69 @@ pub(super) async fn create_task(
     Ok((StatusCode::CREATED, Json(json!({"task":task}))))
 }
 
+
+
+pub(super) async fn retry_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, task_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let principal = require_project_owner_or_admin(&state, &headers, &project_id).await?;
+    ensure_project_capability(&state, &project_id).await?;
+    let row = sqlx::query(
+        "SELECT title,prompt,max_steps,status,plan FROM ush_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE"
+    )
+    .bind(&task_id)
+    .bind(&project_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "task_read_failed"))?
+    .ok_or(error(StatusCode::NOT_FOUND, "task_not_found"))?;
+    let status: String = row.get("status");
+    let existing_plan: Option<Value> = row.get("plan");
+    if status != "blocked" || existing_plan.is_some() {
+        return Err(error(StatusCode::CONFLICT, "task_plan_not_retryable"));
+    }
+    let title: String = row.get("title");
+    let prompt: String = row.get("prompt");
+    let max_steps: i32 = row.get("max_steps");
+    let (plan, model) = generate_plan(&state, &title, &prompt, max_steps as usize).await?;
+    let plan_json = serde_json::to_value(&plan)
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "task_plan_encode_failed"))?;
+    let mut tx = state.db.begin().await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "task_plan_transaction_failed"))?;
+    let updated = sqlx::query(
+        "UPDATE ush_tasks SET status='planned',plan=$1,local_model=$2,failure_code=NULL,updated_at=NOW() \
+         WHERE id=$3 AND project_id=$4 AND status='blocked' AND plan IS NULL"
+    )
+    .bind(plan_json)
+    .bind(&model)
+    .bind(&task_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "task_plan_persist_failed"))?;
+    if updated.rows_affected() != 1 {
+        return Err(error(StatusCode::CONFLICT, "task_plan_state_changed"));
+    }
+    sqlx::query(
+        "INSERT INTO ush_task_events (id,task_id,project_id,event_type,actor,details,created_at) \
+         VALUES ($1,$2,$3,'task.plan.persisted',$4,$5,NOW())"
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&task_id)
+    .bind(&project_id)
+    .bind(&principal.actor)
+    .bind(json!({"local_model":model,"step_count":plan.steps.len(),"retry":true}))
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "task_event_write_failed"))?;
+    tx.commit().await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "task_plan_commit_failed"))?;
+    audit(&state, &principal.actor, "task.plan.retry", "task", &task_id, json!({})).await;
+    Ok(Json(json!({"task":snapshot(&state,&project_id,&task_id).await?})))
+}
+
 pub(super) async fn list_tasks(
     State(state): State<AppState>, headers: HeaderMap, Path(project_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
@@ -523,7 +586,7 @@ pub(super) async fn approve_task(
     .ok_or(error(StatusCode::NOT_FOUND, "task_not_found"))?;
     let status: String = row.get("status");
     let plan: Option<Value> = row.get("plan");
-    if plan.is_none() || !["planned", "blocked", "failed"].contains(&status.as_str()) {
+    if plan.is_none() || !["planned", "blocked"].contains(&status.as_str()) {
         return Err(error(StatusCode::CONFLICT, "task_not_approvable"));
     }
     let budget = if decision == "approved" { body.budget_usd } else { 0.0 };
