@@ -323,7 +323,7 @@ fn task_value(row: &PgRow) -> Value {
         "approval": approval,
         "created_at": row.get::<DateTime<Utc>,_>("created_at"),
         "updated_at": row.get::<DateTime<Utc>,_>("updated_at"),
-        "completed_at": row.get::<Option<DateTime<Utc>,_>>("completed_at")
+        "completed_at": row.get::<Option<DateTime<Utc>>, _>("completed_at")
     })
 }
 
@@ -564,7 +564,7 @@ pub(super) async fn get_task(
         "status":row.get::<String,_>("status"),
         "error_code":row.get::<Option<String>,_>("error_code"),
         "started_at":row.get::<DateTime<Utc>,_>("started_at"),
-        "finished_at":row.get::<Option<DateTime<Utc>,_>>("finished_at"),
+        "finished_at":row.get::<Option<DateTime<Utc>>, _>("finished_at"),
         "output_sha256":row.get::<Option<String>,_>("output_sha256")
     })).collect::<Vec<_>>());
     let events = sqlx::query(

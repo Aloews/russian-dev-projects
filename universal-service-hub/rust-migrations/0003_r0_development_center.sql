@@ -20,10 +20,16 @@ CREATE TABLE IF NOT EXISTS ush_tasks (
     completed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (id, project_id),
     CHECK (
         (status = 'running' AND lease_owner IS NOT NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
         OR (status <> 'running' AND lease_owner IS NULL AND lease_token IS NULL AND lease_expires_at IS NULL)
-    )
+    ),
+    CHECK (
+        (status IN ('planned','approved','queued','running','succeeded') AND plan IS NOT NULL)
+        OR status NOT IN ('planned','approved','queued','running','succeeded')
+    ),
+    CHECK (attempt_count <= max_attempts)
 );
 
 CREATE INDEX IF NOT EXISTS ix_ush_tasks_project_created
@@ -34,7 +40,7 @@ CREATE INDEX IF NOT EXISTS ix_ush_tasks_worker_queue
 
 CREATE TABLE IF NOT EXISTS ush_task_approvals (
     id VARCHAR(36) PRIMARY KEY,
-    task_id VARCHAR(36) NOT NULL REFERENCES ush_tasks(id) ON DELETE CASCADE,
+    task_id VARCHAR(36) NOT NULL,
     project_id VARCHAR(80) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     actor VARCHAR(200) NOT NULL,
     decision VARCHAR(12) NOT NULL CHECK (decision IN ('approved','denied')),
@@ -43,14 +49,15 @@ CREATE TABLE IF NOT EXISTS ush_task_approvals (
     max_billable_usd DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (max_billable_usd = 0),
     note VARCHAR(500),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CHECK ((decision='approved' AND approved_budget_usd>0) OR (decision='denied' AND approved_budget_usd=0))
+    CHECK ((decision='approved' AND approved_budget_usd>0) OR (decision='denied' AND approved_budget_usd=0)),
+    FOREIGN KEY (task_id, project_id) REFERENCES ush_tasks(id, project_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_ush_task_approvals_latest
     ON ush_task_approvals(task_id, created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS ush_task_attempts (
     id VARCHAR(36) PRIMARY KEY,
-    task_id VARCHAR(36) NOT NULL REFERENCES ush_tasks(id) ON DELETE CASCADE,
+    task_id VARCHAR(36) NOT NULL,
     project_id VARCHAR(80) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     attempt_number INTEGER NOT NULL CHECK (attempt_number BETWEEN 1 AND 3),
     worker_id VARCHAR(80) NOT NULL,
@@ -60,39 +67,36 @@ CREATE TABLE IF NOT EXISTS ush_task_attempts (
     output_sha256 VARCHAR(64),
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     finished_at TIMESTAMPTZ,
-    UNIQUE(task_id, attempt_number)
+    UNIQUE(task_id, attempt_number),
+    FOREIGN KEY (task_id, project_id) REFERENCES ush_tasks(id, project_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_ush_task_attempts_project
     ON ush_task_attempts(project_id, task_id, attempt_number);
 
 CREATE TABLE IF NOT EXISTS ush_task_events (
     id VARCHAR(36) PRIMARY KEY,
-    task_id VARCHAR(36) NOT NULL REFERENCES ush_tasks(id) ON DELETE CASCADE,
+    task_id VARCHAR(36) NOT NULL,
     project_id VARCHAR(80) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     event_type VARCHAR(80) NOT NULL,
     actor VARCHAR(200) NOT NULL,
     details JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (task_id, project_id) REFERENCES ush_tasks(id, project_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_ush_task_events_timeline
     ON ush_task_events(project_id, task_id, created_at, id);
 
 CREATE TABLE IF NOT EXISTS ush_task_artifacts (
     id VARCHAR(36) PRIMARY KEY,
-    task_id VARCHAR(36) NOT NULL REFERENCES ush_tasks(id) ON DELETE CASCADE,
+    task_id VARCHAR(36) NOT NULL,
     project_id VARCHAR(80) NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     kind VARCHAR(32) NOT NULL CHECK (kind = 'result'),
     mime_type VARCHAR(80) NOT NULL CHECK (mime_type = 'text/markdown'),
     content TEXT NOT NULL CHECK (length(content) <= 32000),
-    sha256 VARCHAR(64) NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}
+    sha256 VARCHAR(64) NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS ix_ush_task_artifacts_project
-    ON ush_task_artifacts(project_id, task_id, created_at);
-),
-    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (task_id, project_id) REFERENCES ush_tasks(id, project_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_ush_task_artifacts_project
     ON ush_task_artifacts(project_id, task_id, created_at);
