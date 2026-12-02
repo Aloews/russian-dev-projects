@@ -808,3 +808,12 @@ Current implementation is in `src/checkpoint.rs`; it is a durable storage primit
 - Empty reference arrays are omitted from serialization to preserve existing checkpoint digests; no migration is included.
 - Status: IMPLEMENTED IN DRAFT BRANCH; exact-head CI pending. This is a restore contract/helper, not persistence or live agent-loop integration. ToolReceiptStore and checkpoint save/load remain unwired to run_agent_loop/worker; no exactly-once external effects are claimed.
 - Next: add the async resumable orchestration layer that binds artifact upload/download, checkpoint CAS and tool receipts around each tool invocation; add PostgreSQL restart/replay/uncertain-state tests and worker/API scope tests.
+
+## AR-05 live worker integration — 2026-12-02
+
+- Status: **IMPLEMENTATION CANDIDATE / NOT VERIFIED** on branch \`agent/ar05-live-agent-worker-20261202\`; exact CI and the PostgreSQL + S3-compatible crash/restart smoke are pending.
+- The Rust agent runtime can yield after a bounded tool slice and resume with verified in-memory observations. The separate \`ush-worker\` now has an explicitly opt-in, non-billable \`agent_noop\` vertical slice that uses the live runtime contract, PostgreSQL tool receipts, artifact upload/download, checkpoint CAS and lease fencing.
+- Completed receipts are reused. An uncertain receipt is reconciled only from an already registered artifact matching the receipt idempotency key and JSON artifact type; absent output stops without replay. This does **not** provide exactly-once external side effects.
+- A test-only worker crash point follows checkpoint sequence 1. The integration smoke is designed to prove that a new lease restores the exact observation, advances checkpoint sequence 2, and completes with exactly one receipt and one observation artifact.
+- Unit coverage adds the agent-loop yield/resume contract and PostgreSQL reconciliation of an uncertain receipt. No model-provider call is made by this fixture.
+- Remaining gates: exact-head CI, actual PostgreSQL/S3 worker crash/restart smoke, independent diff review, full Development Center browser UI, real provider/model execution, staging deployment and production readiness. No production database, secrets or deployment were changed.
