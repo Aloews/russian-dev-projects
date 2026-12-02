@@ -811,8 +811,8 @@ Current implementation is in `src/checkpoint.rs`; it is a durable storage primit
 
 ## AR-05 live worker integration — 2026-12-02
 
-- Status: **IMPLEMENTATION CANDIDATE / NOT VERIFIED** on branch \`agent/ar05-live-agent-worker-20261202\`; exact CI and the PostgreSQL + S3-compatible crash/restart smoke are pending.
-- The Rust agent runtime can yield after a bounded tool slice and resume with verified in-memory observations. The separate \`ush-worker\` now has an explicitly opt-in, non-billable \`agent_noop\` vertical slice that uses the live runtime contract, PostgreSQL tool receipts, artifact upload/download, checkpoint CAS and lease fencing.
+- Status: **IMPLEMENTATION CANDIDATE / NOT VERIFIED** on branch `agent/ar05-live-agent-worker-20261202`; exact CI and the PostgreSQL + S3-compatible crash/restart smoke are pending.
+- The Rust agent runtime can yield after a bounded tool slice and resume with verified in-memory observations. The separate `ush-worker` now has an explicitly opt-in, non-billable `agent_noop` vertical slice that uses the live runtime contract, PostgreSQL tool receipts, artifact upload/download, checkpoint CAS and lease fencing.
 - Completed receipts are reused. An uncertain receipt is reconciled only from an already registered artifact matching the receipt idempotency key and JSON artifact type; absent output stops without replay. This does **not** provide exactly-once external side effects.
 - A test-only worker crash point follows checkpoint sequence 1. The integration smoke is designed to prove that a new lease restores the exact observation, advances checkpoint sequence 2, and completes with exactly one receipt and one observation artifact.
 - Unit coverage adds the agent-loop yield/resume contract and PostgreSQL reconciliation of an uncertain receipt. No model-provider call is made by this fixture.
