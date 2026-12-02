@@ -342,7 +342,7 @@ fn agent_noop_task(job: &execution_queue::Job) -> anyhow::Result<AgentTask> {
         tenant_id: job.project_id.clone(),
         project_id: job.project_id.clone(),
         job_id: job.id,
-        agent_role: AgentRole::Coordinator,
+        agent_role: AgentRole::Planner,
         objective_ref: format!("project-task:{task_id}"),
         input_artifact_ids: Vec::new(),
         allowed_tool_ids: vec![SYSTEM_NOOP_TOOL.to_owned()],

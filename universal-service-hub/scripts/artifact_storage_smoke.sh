@@ -324,7 +324,7 @@ phase="enqueue a task-scoped agent job"
 echo "Artifact smoke phase: $phase"
 agent_job_response="$(curl -fsS -X POST "$base_url/v1/projects/$project_id/jobs" \
   -H "Authorization: Bearer $project_token" -H "Content-Type: application/json" \
-  -d "$(jq -n --arg key "$agent_job_key" --arg task "$agent_task_id" '{idempotency_key:$key,job_type:"agent_noop",task_id:$task,agent_role:"coordinator",max_attempts:3}')")"
+  -d "$(jq -n --arg key "$agent_job_key" --arg task "$agent_task_id" '{idempotency_key:$key,job_type:"agent_noop",task_id:$task,agent_role:"planner",max_attempts:3}')")"
 agent_job_id="$(jq -er '.job_id' <<<"$agent_job_response")"
 
 phase="crash the worker after the first durable checkpoint"
