@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
 """Deterministic OpenAI-compatible inference fixture for the R0 CI smoke test only."""
 import json
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
