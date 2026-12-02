@@ -3,6 +3,7 @@ WORKDIR /build
 ENV CARGO_NET_RETRY=2 CARGO_HTTP_TIMEOUT=60 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
 COPY Cargo.toml ./
 COPY src ./src
+COPY static ./static
 COPY rust-migrations ./rust-migrations
 RUN cargo build --release
 

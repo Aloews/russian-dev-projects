@@ -19,6 +19,8 @@ use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing::{error, info};
 use uuid::Uuid;
 
+mod r0;
+
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
@@ -1247,7 +1249,17 @@ async fn main() -> anyhow::Result<()> {
         _ => anyhow::bail!("Infisical backend requires client ID, client secret, project ID and environment"),
     };
     let state = AppState { db, admin_token: Arc::new(admin_token), http, infisical, rate_limit_per_minute };
+    r0::start_worker(state.clone());
     let app = Router::new()
+        .route("/", get(r0::index))
+        .route("/assets/styles.css", get(r0::styles))
+        .route("/assets/app.js", get(r0::script))
+        .route("/v1/projects/{project_id}/tasks", get(r0::list_tasks).post(r0::create_task))
+        .route("/v1/projects/{project_id}/tasks/{task_id}", get(r0::get_task))
+        .route("/v1/projects/{project_id}/tasks/{task_id}/plan", post(r0::retry_plan))
+        .route("/v1/projects/{project_id}/tasks/{task_id}/approvals", post(r0::approve_task))
+        .route("/v1/projects/{project_id}/tasks/{task_id}/execute", post(r0::queue_execution))
+        .route("/v1/projects/{project_id}/tasks/{task_id}/artifacts", get(r0::list_artifacts))
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/v1/projects", get(list_projects).post(create_project))

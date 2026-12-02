@@ -124,7 +124,7 @@ jobs:
           USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
           USH_DB_PASSWORD: ush-ci-db-password-with-at-least-32-characters
         run: |
-          bash -n scripts/dev-up.sh scripts/dev-down.sh
+          bash -n scripts/dev-up.sh scripts/dev-down.sh scripts/r0_runtime_smoke.sh
           docker compose --env-file .env.example -f compose.yml config -q
       - name: Local Compose runtime startup smoke
         run: |
@@ -272,3 +272,7 @@ jobs:
             exit 1
           fi
           grep -q "Infisical backend requires" /tmp/ush-production-guard.log
+      - name: R0 Development Center runtime, isolation and recovery smoke
+        run: |
+          python3 -m py_compile tests/local_model_fixture.py
+          bash scripts/r0_runtime_smoke.sh

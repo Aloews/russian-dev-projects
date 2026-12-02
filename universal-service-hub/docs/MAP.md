@@ -552,3 +552,78 @@ The verification system must reject each of these synthetic agent outputs:
 - **Starimg probe adjustment:** if an explicit `STARIMG_FABLE_MODEL` or `STARIMG_CLAUDE_MODEL` repository variable is configured, the new probe now sends the bounded Anthropic Messages tool-call check directly to that exact model rather than requiring `/v1/models` to be accessible first. HTTP 402 from the actual Messages request remains a hard failure. The probe never logs the API key or raw provider response.
 - **Regression inventory:** 32 completion-evidence tests, 14 test-log parser tests, 16 Qwen workspace/recovery tests and 9 Starimg probe tests (71 total). Latest main/feature CI runs are required to confirm this exact set; earlier passing runs predate some of these changes.
 - **Current limitation:** no trusted receipt service has yet been deployed and independently queried by the Product Factory verifier. Therefore higher verification levels remain blocked by design; no local manifest can promote a candidate beyond `CODE_VERIFIED`.
+
+
+## R0 Development Center — implementation plan (2026-12-02)
+
+**Status: IN PROGRESS — NOT VERIFIED.** Implementation branch: `r0/development-center-vertical-slice-20261202`; base: `e1aafa5dff980ea35ba34d9ba80158edb59dcf26`. This plan is a scope and acceptance contract, not evidence that the features already work.
+
+### User outcome
+
+An authenticated project owner can open the Development Center, submit a bounded text task, receive a schema-validated plan produced only by a configured local model, read the persisted plan back from PostgreSQL, explicitly approve a positive USD budget ceiling, queue a non-billable execution, and read a durable Markdown artifact after a page reload or runtime restart. A token from another project must not read or mutate this task.
+
+### R0 vertical-slice boundaries
+
+1. **Identity and scope:** reuse the existing bearer-token model. Project owners may create, approve and queue tasks only inside their own project. Owner/operator/viewer may read their own project’s tasks and artifacts. Root admin access remains available for operations. The browser does not persist bearer tokens; the token is held in tab memory and must be re-entered after reload.
+2. **Local planning:** use a separately configured OpenAI-compatible local inference endpoint. The URL must be an explicit runtime setting and restricted to loopback or `host.docker.internal`; there is no public-provider fallback. Planning output is strict JSON with bounded step count and field validation. Missing or unreachable local inference produces an explicit blocked/error state, never a fabricated plan.
+3. **Durable approval:** append an approval decision with a strictly positive approved budget ceiling. Every R0 execution is explicitly `local_non_billable` with `max_billable_usd = 0`; an approved ceiling is authorization metadata, not permission to call a paid provider.
+4. **Worker and recovery:** a dedicated background worker claims approved queued work through PostgreSQL row locks and a time-limited lease. The worker has no shell, Git, arbitrary tools or user-selected network destinations. It can only invoke the configured local model to produce the requested text artifact. Lease fencing prevents an expired worker from committing stale output. Expired running work is reclaimed after restart, with attempts recorded.
+5. **Persistence:** tasks, plans, approvals, attempts, events and artifact content/checksum are stored in PostgreSQL. All reads and writes include the project scope. R0 uses API-level scope checks; it does not claim PostgreSQL RLS is complete.
+6. **UI:** serve a same-origin Development Center page from the Rust binary. It supports token/project entry, task creation, plan review, budget approval, execution queueing, refresh and artifact read-back. It uses no third-party scripts or remote assets.
+
+### API and data contract
+
+- `GET /` — Development Center.
+- `POST /v1/projects/{project_id}/tasks` — create task and generate/persist a local structured plan.
+- `GET /v1/projects/{project_id}/tasks` and `GET /v1/projects/{project_id}/tasks/{task_id}` — project-scoped read-back.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/plan` — retry plan generation for a blocked task with no stored plan.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/approvals` — append approved/denied decision; approval requires `budget_usd > 0`.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/execute` — queue only after latest positive approval.
+- `GET /v1/projects/{project_id}/tasks/{task_id}/artifacts` — read durable result and SHA-256 checksum.
+- New PostgreSQL tables: `ush_tasks`, `ush_task_approvals`, `ush_task_attempts`, `ush_task_events`, `ush_task_artifacts`.
+
+### Acceptance matrix
+
+| ID | Criterion | Required evidence |
+|---|---|---|
+| R0-01 | Owner creates task; local model returns a schema-valid plan | API smoke through local protocol fixture; malformed JSON/step bounds tested |
+| R0-02 | Plan survives database read-after-write and browser reload | GET task/list after create; UI refresh reads same database row |
+| R0-03 | No execution without explicit positive approval | 409 before approval; invalid/zero budget rejected; denied approval cannot queue |
+| R0-04 | Approved task executes without paid-provider calls | Worker only calls restricted local endpoint; persisted billable amount remains zero |
+| R0-05 | Result artifact is durable and content-addressed | artifact read-back after completion and checksum verification |
+| R0-06 | Cross-project isolation | second project token receives 403 for task and artifact paths |
+| R0-07 | Worker restart/recovery | an expired running lease is reclaimed after runtime restart; attempt/event history proves recovery |
+| R0-08 | Runtime/UI packaging | CI builds container, root route responds, migration applies and authenticated smoke passes |
+| R0-09 | Security and privacy boundaries | no prompt/result in audit logs; no token in browser storage; no shell/tools/public endpoint; request/step/attempt bounds enforced |
+
+### Explicit non-goals for this increment
+
+- Arbitrary shell/script execution, repository edits, Git operations, deployment, external account mutations, browser automation and paid API calls.
+- Customer identity, passkeys/MFA, complete PostgreSQL RLS, OAuth vault/KMS, full queue federation, object storage, multi-worker distributed scheduling and production rollout.
+- Claiming a local model is available merely because endpoint configuration exists. Live local inference must be separately observed on the actual runtime.
+
+### Implementation sequence
+
+1. Add this scoped plan and create one main-based branch.
+2. Add the migration, task API, local-only model adapter, lease-fenced worker and static Development Center UI.
+3. Add a clearly labelled local protocol fixture for CI only; exercise create → plan persistence → positive approval → queue → artifact → cross-project denial → expired-lease recovery after container restart.
+4. Run formatting, Clippy, Rust tests, Python regression suites, PostgreSQL migration, Docker build and the exact-head runtime smoke. Inspect logs and final diff.
+5. Open one draft PR against `main`. Do not merge or deploy. Real local-model inference and production readiness remain separate verification gates until actually exercised.
+
+### Current blockers and evidence limits
+
+- No local-model service is currently evidenced as reachable from the running Hub container. The local adapter must therefore fail closed until configured; CI’s deterministic protocol fixture proves contract handling, not model quality or real inference.
+- Current production deployment is not part of this task. No production database, deployment, provider credential or paid resource is to be mutated.
+
+
+### R0 implementation snapshot — IN PROGRESS (2026-12-02)
+
+- Implementation branch: `r0/development-center-vertical-slice-20261202`, based on main `e1aafa5dff980ea35ba34d9ba80158edb59dcf26`.
+- Added Rust R0 module and routes for project-scoped tasks, bounded local-model plans, positive budget approvals, non-billable queueing, attempt/event history and content-addressed artifacts.
+- Added SQLx migration `0003_r0_development_center.sql` for tasks, approvals, attempts, events and artifacts.
+- Added a same-origin static Development Center UI with a no-store policy and self-hosted CSS/JS; bearer credentials remain in tab memory.
+- Added a single-process Tokio worker using PostgreSQL `FOR UPDATE SKIP LOCKED`, expiring leases and fencing tokens. It has no shell, Git or general-purpose tool execution.
+- Added a local-only OpenAI-compatible adapter. Its endpoint is restricted to loopback or `host.docker.internal`; cloud fallback is disabled.
+- Added a deterministic CI protocol fixture and runtime smoke scenario covering read-after-write, approval-before-execution, zero-budget rejection, cross-project denial, artifact checksum, audit redaction and stale-lease recovery after container restart.
+- **Not yet verified:** the new branch has not completed exact-head CI at the time this note is written. The CI fixture does not establish real local-model quality/availability. No production deployment or database migration was performed.
+- **Known R0 limits:** project authorization is checked in the API; PostgreSQL RLS is not yet implemented. There is one polling worker per runtime process. There is no arbitrary script/repository execution, no customer SSO/MFA and no production release.
