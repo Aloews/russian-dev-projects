@@ -248,7 +248,7 @@ impl ToolReceiptStore {
             return Err(ToolReceiptError::LeaseLost);
         }
         let registered_artifact = sqlx::query(
-            "SELECT 1 FROM execution_artifacts WHERE project_id=$1 AND job_id=$2 AND task_id=$3 AND id=$4 AND content_sha256=$5"
+            "SELECT 1 FROM execution_artifacts WHERE project_id=$1 AND job_id=$2 AND task_id=$3 AND id=$4 AND content_sha256=$5 AND artifact_type='agent_tool_output' AND content_type='application/json'"
         )
         .bind(&identity.project_id)
         .bind(identity.job_id)
@@ -262,7 +262,7 @@ impl ToolReceiptStore {
             return Err(ToolReceiptError::IntegrityMismatch);
         }
         let updated = sqlx::query(
-            "UPDATE execution_tool_receipts SET status='completed',result_artifact_id=$9,result_sha256=$10,updated_at=NOW() WHERE project_id=$1 AND job_id=$2 AND task_id=$3 AND action_id=$4 AND tool_id=$5 AND tool_version=$6 AND action_sha256=$7 AND idempotency_key=$8 AND status='reserved'"
+            "UPDATE execution_tool_receipts SET status='completed',result_artifact_id=$9,result_sha256=$10,updated_at=NOW() WHERE project_id=$1 AND job_id=$2 AND task_id=$3 AND action_id=$4 AND tool_id=$5 AND tool_version=$6 AND action_sha256=$7 AND idempotency_key=$8 AND status IN ('reserved','uncertain')"
         )
         .bind(&identity.project_id)
         .bind(identity.job_id)

@@ -1724,6 +1724,7 @@ async fn enqueue_execution_job(
         || body.job_type.is_empty() || body.job_type.len() > 64
         || !body.job_type.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c))
         || !valid_agent_role(&body.agent_role)
+        || (body.job_type == "agent_noop" && body.task_id.is_none())
         || !(0..=1000).contains(&body.priority)
         || !(1..=20).contains(&body.max_attempts)
     {

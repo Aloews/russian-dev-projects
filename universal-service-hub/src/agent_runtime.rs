@@ -621,7 +621,7 @@ mod tests {
 }
 
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolObservation {
     pub tool_id: String,
     pub output: Value,
@@ -664,6 +664,7 @@ pub enum AgentRunResult {
     Completed { output: Value, turns_used: u16, tool_calls_used: u16 },
     DelegationRequested { payload: Value, turns_used: u16, tool_calls_used: u16 },
     AwaitingApproval { tool_id: String, action_digest: String, turns_used: u16, tool_calls_used: u16 },
+    Yielded { observations: Vec<ToolObservation>, turns_used: u16, tool_calls_used: u16 },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -677,6 +678,29 @@ pub fn run_agent_loop<M: AgentModel, E: ToolExecutor>(
     budget: &mut Budget,
     now: DateTime<Utc>,
 ) -> Result<AgentRunResult, RuntimeError> {
+    run_agent_loop_slice(
+        task, model, executor, registry, policy_context, approval, budget, &[], None, now,
+    )
+}
+
+/// Runs a bounded agent slice. A caller can persist yielded observations and resume
+/// with the same task and a verified observation set after a worker restart.
+#[allow(clippy::too_many_arguments)]
+pub fn run_agent_loop_slice<M: AgentModel, E: ToolExecutor>(
+    task: &AgentTask,
+    model: &mut M,
+    executor: &mut E,
+    registry: &ToolRegistry,
+    policy_context: &PolicyContext<'_>,
+    approval: Option<&Approval>,
+    budget: &mut Budget,
+    initial_observations: &[ToolObservation],
+    stop_after_tool_calls: Option<u16>,
+    now: DateTime<Utc>,
+) -> Result<AgentRunResult, RuntimeError> {
+    if stop_after_tool_calls == Some(0) {
+        return Err(RuntimeError::InvalidTask);
+    }
     task.validate(now).map_err(|_| RuntimeError::InvalidTask)?;
     if policy_context.tenant_id != task.tenant_id
         || policy_context.project_id != task.project_id
@@ -693,7 +717,7 @@ pub fn run_agent_loop<M: AgentModel, E: ToolExecutor>(
         budget.deadline = task.deadline;
     }
 
-    let mut observations = Vec::new();
+    let mut observations = initial_observations.to_vec();
     let mut turns_used = 0_u16;
     let mut tool_calls_used = 0_u16;
 
@@ -761,6 +785,13 @@ pub fn run_agent_loop<M: AgentModel, E: ToolExecutor>(
                 }
                 tool_calls_used = tool_calls_used.saturating_add(1);
                 observations.push(ToolObservation { tool_id: tool_id.to_owned(), output });
+                if stop_after_tool_calls.is_some_and(|limit| tool_calls_used >= limit) {
+                    return Ok(AgentRunResult::Yielded {
+                        observations,
+                        turns_used,
+                        tool_calls_used,
+                    });
+                }
             }
         }
     }
@@ -956,4 +987,71 @@ mod loop_tests {
         );
         assert_eq!(result, Err(RuntimeError::PolicyDenied("tool_not_in_task_allowlist")));
     }
+    #[test]
+    fn agent_loop_can_yield_after_a_tool_and_resume_from_persisted_observations() {
+        let task = task();
+        let mut model = FakeModel {
+            responses: vec![
+                ModelResponse {
+                    action: action(ActionKind::InvokeTool, Some("artifact.read"), json!({})),
+                    tokens_used: 8,
+                },
+                ModelResponse {
+                    action: action(ActionKind::Finish, None, json!({"answer":"resumed"})),
+                    tokens_used: 5,
+                },
+            ],
+            next: 0,
+        };
+        let mut executor = FakeExecutor;
+        let allowed = BTreeSet::from(["artifact.read".to_owned()]);
+        let capabilities = BTreeSet::from([Capability::ArtifactRead]);
+        let context = context(&allowed, &capabilities);
+        let definition = ToolDefinition {
+            tool_id: "artifact.read".into(),
+            version: 1,
+            capability: Capability::ArtifactRead,
+            risk: RiskClass::ReadOnly,
+            input: ToolInputContract { required: BTreeMap::new(), optional: BTreeMap::new() },
+            timeout_ms: 1000,
+            max_output_bytes: 4096,
+            idempotent: true,
+        };
+        let mut registry = ToolRegistry::default();
+        registry.register(definition).unwrap();
+        let mut budget = budget(&task);
+
+        let yielded = run_agent_loop_slice(
+            &task, &mut model, &mut executor, &registry, &context, None,
+            &mut budget, &[], Some(1), Utc::now(),
+        ).unwrap();
+        let observations = match yielded {
+            AgentRunResult::Yielded { observations, turns_used, tool_calls_used } => {
+                assert_eq!(turns_used, 1);
+                assert_eq!(tool_calls_used, 1);
+                observations
+            }
+            other => panic!("expected persisted observation yield, got {other:?}"),
+        };
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].output, json!({"content":"fixture"}));
+        assert_eq!(budget.turns_remaining, task.turn_budget - 1);
+        assert_eq!(budget.tool_calls_remaining, task.tool_call_budget - 1);
+
+        let resumed = run_agent_loop_slice(
+            &task, &mut model, &mut executor, &registry, &context, None,
+            &mut budget, &observations, None, Utc::now(),
+        ).unwrap();
+        assert_eq!(
+            resumed,
+            AgentRunResult::Completed {
+                output: json!({"answer":"resumed"}),
+                turns_used: 1,
+                tool_calls_used: 0,
+            }
+        );
+        assert_eq!(model.next, 2);
+    }
+
+
 }
