@@ -13,7 +13,7 @@ use sqlx::{postgres::PgRow, Row};
 use url::Url;
 use uuid::Uuid;
 
-use super::{audit, require_project_owner_or_admin, ApiError, ApiResult, AppState};
+use super::{audit, require_project_owner_or_admin, ApiError, ApiResult, AppState, Principal};
 
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_DESCRIPTION_BYTES: usize = 12_000;
@@ -125,6 +125,32 @@ pub(super) fn router() -> Router<AppState> {
 
 async fn development_center() -> Html<&'static str> {
     Html(include_str!("dev_center.html"))
+}
+
+
+async fn require_task_project(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    project_id: &str,
+) -> ApiResult<Principal> {
+    let principal = require_project_owner_or_admin(state, headers, project_id).await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)"
+    )
+    .bind(project_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| ApiError(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "project_lookup_failed",
+    ))?;
+    if !exists {
+        return Err(ApiError(
+            axum::http::StatusCode::NOT_FOUND,
+            "project_not_found",
+        ));
+    }
+    Ok(principal)
 }
 
 fn validate_task(body: &TaskCreate) -> ApiResult<()> {
@@ -353,7 +379,7 @@ async fn list_tasks(
     Path(project_id): Path<String>,
     Query(query): Query<TaskListQuery>,
 ) -> ApiResult<Json<Value>> {
-    require_project_owner_or_admin(&state, &headers, &project_id).await?;
+    require_task_project(&state, &headers, &project_id).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let sql = format!("{TASK_SELECT} WHERE t.project_id = $1 ORDER BY t.created_at DESC LIMIT $2");
     let rows = sqlx::query(&sql)
@@ -373,7 +399,7 @@ async fn get_task(
     headers: axum::http::HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    require_project_owner_or_admin(&state, &headers, &project_id).await?;
+    require_task_project(&state, &headers, &project_id).await?;
     let task_id = Uuid::parse_str(&task_id).map_err(|_| ApiError(
         axum::http::StatusCode::NOT_FOUND,
         "task_not_found",
@@ -387,7 +413,7 @@ async fn create_task(
     Path(project_id): Path<String>,
     Json(mut body): Json<TaskCreate>,
 ) -> ApiResult<Json<Value>> {
-    let principal = require_project_owner_or_admin(&state, &headers, &project_id).await?;
+    let principal = require_task_project(&state, &headers, &project_id).await?;
     body.title = body.title.trim().to_owned();
     body.description = body.description.trim().to_owned();
     body.acceptance_criteria = body.acceptance_criteria
@@ -492,7 +518,7 @@ async fn generate_plan(
     headers: axum::http::HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    let principal = require_project_owner_or_admin(&state, &headers, &project_id).await?;
+    let principal = require_task_project(&state, &headers, &project_id).await?;
     let task_id = Uuid::parse_str(&task_id).map_err(|_| ApiError(
         axum::http::StatusCode::NOT_FOUND,
         "task_not_found",
@@ -691,7 +717,7 @@ async fn approve_budget(
     Path((project_id, task_id)): Path<(String, String)>,
     Json(body): Json<BudgetApproval>,
 ) -> ApiResult<Json<Value>> {
-    let principal = require_project_owner_or_admin(&state, &headers, &project_id).await?;
+    let principal = require_task_project(&state, &headers, &project_id).await?;
     let task_id = Uuid::parse_str(&task_id).map_err(|_| ApiError(
         axum::http::StatusCode::NOT_FOUND,
         "task_not_found",

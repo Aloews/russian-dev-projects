@@ -4,22 +4,23 @@
 
 ## Mission
 
+
+
+Build a secure digital-life control plane and universal service aggregator. It connects useful internet services across personal communication, social identity, banking, crypto, entertainment, telecom, operating systems, infrastructure, AI generation, health, style, sport, commerce and work. It must route workloads safely, protect personal data, measure reliability and spend, and recover from provider failures without requiring the owner to process intermediate agent output.
+
+**Security invariant:** the Hub should not collect or retain data merely because it can. Prefer federated access and provider-side actions; store the minimum metadata needed to operate safely. Sensitive connections are opt-in, read-only by default and individually revocable.
+
 ## R0 implementation status — 2026-12-02
 
 Main now includes the focused CI repair merged from PR #116 at 324cd0d89b891391fcaf92e96ace9571f502b168. The pre-merge candidate SHA d6b5c64ac0a9b83efebbf1a2966d98f3931fc514 passed the full universal-service-hub-ci workflow (run 46950796332), including Rust, Ruff, PostgreSQL migration smoke, Python, Docker, Compose startup and container auth/API smoke. This only repairs the CI gate; it does not deliver R0.
 
 R0 implementation is being developed on feature/ush-r0-task-planning-20261202. This candidate adds a Development Center at GET /, project-owner/admin-scoped task create/list/read endpoints, an idempotent task-intake contract, local-only Ollama-compatible structured planning, PostgreSQL task/step persistence and explicit positive USD budget approval. Model plan steps are constrained to zero external cost. An unavailable or malformed local model fails closed; no cloud inference fallback is attempted.
 
-The optional local inference settings are USH_LOCAL_MODEL_URL (local Ollama-compatible endpoint on port 11434) and USH_LOCAL_MODEL_NAME (exact installed local model ID). A deterministic CI HTTP fixture may verify the adapter contract and database persistence, but it is not evidence of real model inference.
+The optional local inference settings are USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME (exact installed local model ID). The local Ollama Compose sidecar is optional, uses a dedicated persistent volume, publishes its host port only on 127.0.0.1, and is not started or populated automatically. A deterministic CI HTTP fixture may verify the adapter contract and database persistence, but it is not evidence of real model inference.
 
 The Neon project wandering-haze-16638539 exists, but both known branches were archived. No staging database branch has been reactivated or created; no Neon SQL, production data, production secrets or deployment were changed.
 
 Not yet delivered: real local-model inference in a running Hub environment; isolated worker execution; immutable artifact/result persistence; crash/restart recovery; full browser E2E against a running candidate; and full PostgreSQL RLS. Until those checks pass on the same immutable SHA and independent review is complete, R0 remains IN_PROGRESS / NOT VERIFIED. Do not merge or deploy this candidate on CI alone.
-
-
-Build a secure digital-life control plane and universal service aggregator. It connects useful internet services across personal communication, social identity, banking, crypto, entertainment, telecom, operating systems, infrastructure, AI generation, health, style, sport, commerce and work. It must route workloads safely, protect personal data, measure reliability and spend, and recover from provider failures without requiring the owner to process intermediate agent output.
-
-**Security invariant:** the Hub should not collect or retain data merely because it can. Prefer federated access and provider-side actions; store the minimum metadata needed to operate safely. Sensitive connections are opt-in, read-only by default and individually revocable.
 
 ## Product security hierarchy
 

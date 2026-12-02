@@ -72,9 +72,22 @@ The current R0 candidate adds a browser Development Center at GET / and these au
 
 Optional local inference settings:
 
-- USH_LOCAL_MODEL_URL=http://host.docker.internal:11434
+- USH_LOCAL_MODEL_URL=http://ollama:11434
 - USH_LOCAL_MODEL_NAME=<installed-local-model-id>
 
-The API accepts only HTTP loopback or the explicitly named local Docker host/sidecar bridge on port 11434. There is no cloud-provider fallback. Missing configuration, unreachable inference or malformed model output fails closed and leaves the task as a draft. The model may only create zero-cost plan steps; this slice does not execute work or invoke any provider.
+The API accepts only HTTP loopback or the explicitly named local Ollama sidecar/host bridge on port 11434. There is no cloud-provider fallback. Missing configuration, unreachable inference or malformed model output fails closed and leaves the task as a draft. The model may only create zero-cost plan steps; this slice does not execute work or invoke any provider.
 
 A CI-only deterministic HTTP fixture verifies the adapter contract, API authorization, PostgreSQL persistence/read-back and idempotency. It is not a real LLM. Real local-model inference, isolated worker execution, artifact/result recovery after restart and full browser E2E remain separate acceptance gates. This candidate is not the complete R0 release.
+
+ 
+### Optional local Ollama sidecar
+
+The Compose file includes an Ollama service behind the local-model profile. It is not started by default and no model is downloaded automatically. Start it alongside the Hub with:
+
+    docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
+
+Then download the selected model into the local Ollama volume:
+
+    docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
+
+Set USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME to that exact installed model ID in .env.local, then restart the Hub container. The Ollama host port is published only on 127.0.0.1. The Hub reaches the model over the private Compose network; it does not call a remote/cloud Ollama endpoint.

@@ -168,3 +168,13 @@ Rate-limit fingerprint rows idle for 24 hours are pruned at startup and hourly. 
 The candidate introduces project-scoped task creation and idempotent request handling, local Ollama-compatible structured planning, PostgreSQL persistence for plan steps, read-after-write endpoints and explicit positive USD budget approval. It has no paid-provider fallback. See RUST_RUNTIME.md for the routes and local-model configuration.
 
 A green CI fixture test is contract evidence only; it is not proof that a real Qwen model is installed or running. The R0 browser journey is incomplete until real local inference, an isolated bounded worker, durable artifact/result persistence, worker restart recovery and browser E2E all pass on the exact candidate SHA.
+
+ 
+## Enable local task planning
+
+Task planning is optional and local-only. The Compose file contains an Ollama sidecar behind the local-model profile; it is not started automatically and it does not download model weights automatically.
+
+    docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
+    docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
+
+Set USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME to the exact installed model ID in .env.local, then restart the Hub container. The Ollama host port is bound only to 127.0.0.1. No cloud model fallback is configured.
