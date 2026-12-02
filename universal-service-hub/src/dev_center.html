@@ -217,8 +217,8 @@
         message.textContent = error.message;
       }
     }
-    byId("load").addEventListener("click", loadTasks);
-    byId("refresh").addEventListener("click", loadTasks);
+    byId("load").addEventListener("click", () => loadTasks());
+    byId("refresh").addEventListener("click", () => loadTasks());
     byId("create").addEventListener("click", async () => {
       try {
         const { project } = credentials();
