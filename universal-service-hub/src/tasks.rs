@@ -233,26 +233,15 @@ fn validate_plan(plan: &PlanOutput) -> ApiResult<()> {
     Ok(())
 }
 
-fn local_model_settings() -> ApiResult<(String, String)> {
-    let base = env::var("USH_LOCAL_MODEL_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(ApiError(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "local_model_not_configured",
-        ))?;
-    let model = env::var("USH_LOCAL_MODEL_NAME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(ApiError(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "local_model_not_configured",
-        ))?;
+fn validate_local_model_settings(base: &str, model: &str) -> ApiResult<(String, String)> {
     let url = Url::parse(base.trim()).map_err(|_| ApiError(
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "local_model_configuration_invalid",
     ))?;
-    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let host = url.host_str()
+        .unwrap_or_default()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     let allowed_host = matches!(
         host,
         "localhost" | "127.0.0.1" | "::1" | "ollama" | "host.docker.internal"
@@ -260,7 +249,7 @@ fn local_model_settings() -> ApiResult<(String, String)> {
     let model_valid = !model.is_empty()
         && model.len() <= 128
         && model.chars().all(|c| {
-            c.is_ascii_alphanumeric() || "._:-".contains(c)
+            c.is_ascii_alphanumeric() || "._:/-".contains(c)
         });
     if url.scheme() != "http"
         || !allowed_host
@@ -277,7 +266,25 @@ fn local_model_settings() -> ApiResult<(String, String)> {
             "local_model_configuration_invalid",
         ));
     }
-    Ok((url.as_str().trim_end_matches('/').to_owned(), model))
+    Ok((url.as_str().trim_end_matches('/').to_owned(), model.to_owned()))
+}
+
+fn local_model_settings() -> ApiResult<(String, String)> {
+    let base = env::var("USH_LOCAL_MODEL_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ApiError(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "local_model_not_configured",
+        ))?;
+    let model = env::var("USH_LOCAL_MODEL_NAME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(ApiError(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "local_model_not_configured",
+        ))?;
+    validate_local_model_settings(&base, &model)
 }
 
 fn plan_schema() -> Value {
@@ -851,14 +858,26 @@ mod tests {
         for allowed in [
             "http://127.0.0.1:11434",
             "http://localhost:11434",
+            "http://[::1]:11434",
             "http://ollama:11434",
             "http://host.docker.internal:11434",
         ] {
-            let url = Url::parse(allowed).unwrap();
-            let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-            assert!(matches!(host, "localhost" | "127.0.0.1" | "::1" | "ollama" | "host.docker.internal"));
+            assert!(validate_local_model_settings(allowed, "qwen2.5-coder:3b").is_ok());
         }
-        let external = Url::parse("https://example.com").unwrap();
-        assert_ne!(external.scheme(), "http");
+        for denied in [
+            "https://localhost:11434",
+            "http://example.com:11434",
+            "http://127.0.0.1:8080",
+            "http://localhost:11434/api",
+            "http://user@localhost:11434",
+        ] {
+            assert!(validate_local_model_settings(denied, "qwen2.5-coder:3b").is_err());
+        }
+    }
+
+    #[test]
+    fn local_model_name_rejects_empty_or_control_characters() {
+        assert!(validate_local_model_settings("http://ollama:11434", "").is_err());
+        assert!(validate_local_model_settings("http://ollama:11434", "bad model").is_err());
     }
 }

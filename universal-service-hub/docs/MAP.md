@@ -16,7 +16,7 @@ Main now includes the focused CI repair merged from PR #116 at 324cd0d89b891391f
 
 R0 implementation is being developed on feature/ush-r0-task-planning-20261202. This candidate adds a Development Center at GET /, project-owner/admin-scoped task create/list/read endpoints, an idempotent task-intake contract, local-only Ollama-compatible structured planning, PostgreSQL task/step persistence and explicit positive USD budget approval. Model plan steps are constrained to zero external cost. An unavailable or malformed local model fails closed; no cloud inference fallback is attempted.
 
-The optional local inference settings are USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME (exact installed local model ID). The local Ollama Compose sidecar is optional, uses a dedicated persistent volume, publishes its host port only on 127.0.0.1, and is not started or populated automatically. A deterministic CI HTTP fixture may verify the adapter contract and database persistence, but it is not evidence of real model inference.
+The optional local inference settings are USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME (exact installed local model ID). The local Ollama Compose sidecar is optional, uses a dedicated persistent volume, publishes its host port only on 127.0.0.1, disables Ollama cloud features with OLLAMA_NO_CLOUD=1, and is not started or populated automatically. A deterministic CI HTTP fixture may verify the adapter contract and database persistence, but it is not evidence of real model inference.
 
 The Neon project wandering-haze-16638539 exists, but both known branches were archived. No staging database branch has been reactivated or created; no Neon SQL, production data, production secrets or deployment were changed.
 

@@ -82,7 +82,7 @@ A CI-only deterministic HTTP fixture verifies the adapter contract, API authoriz
  
 ### Optional local Ollama sidecar
 
-The Compose file includes an Ollama service behind the local-model profile. It is not started by default and no model is downloaded automatically. Start it alongside the Hub with:
+The Compose file includes an Ollama service behind the local-model profile. It is not started by default, cloud features are disabled with OLLAMA_NO_CLOUD=1, and no model is downloaded automatically. Start it alongside the Hub with:
 
     docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
 
@@ -90,4 +90,4 @@ Then download the selected model into the local Ollama volume:
 
     docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
 
-Set USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME to that exact installed model ID in .env.local, then restart the Hub container. The Ollama host port is published only on 127.0.0.1. The Hub reaches the model over the private Compose network; it does not call a remote/cloud Ollama endpoint.
+Set USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME to that exact installed model ID in .env.local, then restart the Hub container. The Ollama host port is published only on 127.0.0.1. The Hub reaches the model over the private Compose network; the sidecar is configured with OLLAMA_NO_CLOUD=1 and the Hub does not call a remote/cloud Ollama endpoint. Downloading model weights remains an explicit user action and requires outbound access.

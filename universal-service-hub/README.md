@@ -172,7 +172,7 @@ A green CI fixture test is contract evidence only; it is not proof that a real Q
  
 ## Enable local task planning
 
-Task planning is optional and local-only. The Compose file contains an Ollama sidecar behind the local-model profile; it is not started automatically and it does not download model weights automatically.
+Task planning is optional and local-only. The Compose file contains an Ollama sidecar behind the local-model profile; it is not started automatically, it disables Ollama cloud features with OLLAMA_NO_CLOUD=1, and it does not download model weights automatically.
 
     docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
     docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
