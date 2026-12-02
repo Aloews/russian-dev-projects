@@ -156,16 +156,17 @@
           generate.addEventListener("click", async () => {
             generate.disabled = true;
             message.textContent = "Requesting a plan from the configured local model…";
+            let outcome = "";
             try {
               await api("/v1/projects/" + encodeURIComponent(task.project_id) + "/tasks/" + encodeURIComponent(task.id) + "/plan", {
                 method: "POST",
                 body: "{}"
               });
-              message.textContent = "Plan generated and persisted. Reloading from the API.";
+              outcome = "Plan generated and persisted. Read-back completed.";
             } catch (error) {
-              message.textContent = error.message;
+              outcome = "Plan generation failed: " + error.message;
             }
-            await loadTasks();
+            await loadTasks(outcome);
           });
           actions.append(generate);
           card.append(actions);
@@ -193,8 +194,7 @@
                 method: "POST",
                 body: JSON.stringify({ approved: true, max_spend_micros: maxSpend, currency: "USD" })
               });
-              message.textContent = "Budget ceiling persisted. No execution or spend was started.";
-              await loadTasks();
+              await loadTasks("Budget ceiling persisted. No execution or spend was started.");
             } catch (error) {
               message.textContent = error.message;
             }
@@ -205,13 +205,13 @@
         taskList.append(card);
       }
     }
-    async function loadTasks() {
+    async function loadTasks(statusMessage = "") {
       try {
         const { project } = credentials();
         const tasks = await api("/v1/projects/" + encodeURIComponent(project) + "/tasks");
         renderTasks(tasks);
         connection.textContent = "Authenticated project scope";
-        message.textContent = tasks.length + " task(s) read from PostgreSQL.";
+        message.textContent = statusMessage || (tasks.length + " task(s) read from PostgreSQL.");
       } catch (error) {
         connection.textContent = "Connection failed";
         message.textContent = error.message;
@@ -232,17 +232,17 @@
             idempotency_key: crypto.randomUUID()
           })
         });
-        message.textContent = "Task " + task.id + " persisted. Requesting a local-model plan…";
+        let outcome = "Task " + task.id + " persisted. Requesting a local-model plan…";
         try {
           await api("/v1/projects/" + encodeURIComponent(project) + "/tasks/" + encodeURIComponent(task.id) + "/plan", {
             method: "POST",
             body: "{}"
           });
-          message.textContent = "Plan generated and persisted. Reloading from the API.";
+          outcome = "Plan generated and persisted. Read-back completed.";
         } catch (error) {
-          message.textContent = "Task persisted as " + task.status + "; planning did not complete: " + error.message;
+          outcome = "Task persisted as draft; planning did not complete: " + error.message;
         }
-        await loadTasks();
+        await loadTasks(outcome);
       } catch (error) {
         message.textContent = error.message;
       }
