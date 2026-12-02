@@ -483,7 +483,7 @@ pub(super) async fn retry_plan(
     let principal = require_project_owner_or_admin(&state, &headers, &project_id).await?;
     ensure_project_capability(&state, &project_id).await?;
     let row = sqlx::query(
-        "SELECT title,prompt,max_steps,status,plan FROM ush_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE"
+        "SELECT title,prompt,max_steps,status,plan FROM ush_tasks WHERE id=$1 AND project_id=$2"
     )
     .bind(&task_id)
     .bind(&project_id)
@@ -795,7 +795,7 @@ async fn claim_next(state: &AppState, worker_id: &str) -> Result<Option<WorkItem
     let lease = Uuid::new_v4().to_string();
     let claimed = sqlx::query(
         "UPDATE ush_tasks SET status='running',attempt_count=attempt_count+1,lease_owner=$1,lease_token=$2, \
-         lease_expires_at=NOW()+($3 * INTERVAL '1 second'),started_at=COALESCE(started_at,NOW()),updated_at=NOW() \
+         lease_expires_at=NOW()+($3::double precision * INTERVAL '1 second'),started_at=COALESCE(started_at,NOW()),updated_at=NOW() \
          WHERE id=$4 AND project_id=$5 RETURNING attempt_count,prompt,title,plan"
     )
     .bind(worker_id).bind(&lease).bind(LEASE_SECONDS).bind(&task_id).bind(&project_id)
