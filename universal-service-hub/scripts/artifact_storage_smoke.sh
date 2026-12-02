@@ -8,6 +8,8 @@ image="${USH_ARTIFACT_SMOKE_IMAGE:-universal-service-hub:test}"
 silo_image="${USH_ARTIFACT_SMOKE_SILO_IMAGE:-docker.io/pgsty/silo:RELEASE.2026-11-09T00-00-00Z}"
 silo_name="ush-artifact-silo-smoke"
 api_name="ush-artifact-api-smoke"
+agent_worker_name="ush-agent-recovery-first"
+agent_restart_worker_name="ush-agent-recovery-restart"
 silo_endpoint="http://127.0.0.1:19000"
 base_url="http://127.0.0.1:18001"
 bucket="ush-artifacts"
@@ -21,6 +23,8 @@ job_key="artifact-smoke-${suffix}"
 tmp="$(mktemp -d)"
 api_started=0
 silo_started=0
+agent_worker_started=0
+agent_restart_worker_started=0
 phase="initialization"
 
 redact_docker_logs() {
@@ -61,7 +65,15 @@ cleanup() {
       redact_docker_logs "$silo_name" >&2 || true
     fi
   fi
-  docker rm -f "$api_name" "$silo_name" >/dev/null 2>&1 || true
+  if [[ "$agent_worker_started" == "1" ]]; then
+    echo "First agent worker logs (redacted):" >&2
+    redact_docker_logs "$agent_worker_name" >&2 || true
+  fi
+  if [[ "$agent_restart_worker_started" == "1" ]]; then
+    echo "Restarted agent worker logs (redacted):" >&2
+    redact_docker_logs "$agent_restart_worker_name" >&2 || true
+  fi
+  docker rm -f "$agent_worker_name" "$agent_restart_worker_name" "$api_name" "$silo_name" >/dev/null 2>&1 || true
   rm -rf "$tmp"
   exit "$status"
 }
@@ -295,5 +307,101 @@ worker_integrity_status="$(curl -sS -o "$tmp/worker-integrity" -w '%{http_code}'
   "$base_url/v1/worker/projects/$project_id/jobs/$job_id/artifacts/$worker_artifact_id")"
 test "$worker_integrity_status" = "500"
 test "$(jq -er '.error' "$tmp/worker-integrity")" = "artifact_integrity_check_failed"
+
+
+phase="prepare a project task for live agent recovery"
+echo "Artifact smoke phase: $phase"
+command -v psql >/dev/null 2>&1 || { echo "psql is required for the PostgreSQL worker-recovery smoke." >&2; exit 1; }
+agent_plan_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+agent_task_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+agent_job_key="agent-recovery-smoke-\${suffix}"
+psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO project_plans (id,project_id,version,state,created_by) VALUES ('$agent_plan_id','$project_id',1,'active','agent-recovery-smoke');" >/dev/null
+psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO project_tasks (id,project_id,plan_id,task_key,title) VALUES ('$agent_task_id','$project_id','$agent_plan_id','agent-recovery-\${suffix}','Agent checkpoint recovery smoke');" >/dev/null
+
+phase="enqueue a task-scoped agent job"
+echo "Artifact smoke phase: $phase"
+agent_job_response="$(curl -fsS -X POST "$base_url/v1/projects/$project_id/jobs" \
+  -H "Authorization: Bearer $project_token" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg key "$agent_job_key" --arg task "$agent_task_id" '{idempotency_key:$key,job_type:"agent_noop",task_id:$task,agent_role:"coordinator",max_attempts:3}')")"
+agent_job_id="$(jq -er '.job_id' <<<"$agent_job_response")"
+
+phase="crash the worker after the first durable checkpoint"
+echo "Artifact smoke phase: $phase"
+docker run -d --name "$agent_worker_name" --network host \
+  --entrypoint /app/ush-worker \
+  -e USH_WORKER_DATABASE_URL="$USH_ARTIFACT_SMOKE_DATABASE_URL" \
+  -e USH_WORKER_API_BASE_URL="$base_url" \
+  -e USH_WORKER_JOB_TYPES=agent_noop \
+  -e USH_WORKER_CONCURRENCY=1 \
+  -e USH_WORKER_POLL_MS=100 \
+  -e USH_WORKER_LEASE_SECONDS=10 \
+  -e USH_WORKER_TEST_CRASH_AFTER_AGENT_CHECKPOINT=1 \
+  -e USH_ENVIRONMENT=development \
+  "$image" >/dev/null
+agent_worker_started=1
+worker_state="running"
+for _ in $(seq 1 60); do
+  worker_state="$(docker inspect --format '{{.State.Status}}' "$agent_worker_name" 2>/dev/null || echo missing)"
+  if [[ "$worker_state" == "exited" ]]; then break; fi
+  sleep 0.25
+done
+test "$worker_state" = "exited"
+worker_exit="$(docker inspect --format '{{.State.ExitCode}}' "$agent_worker_name")"
+test "$worker_exit" = "86"
+
+phase="verify receipt and artifact survived the worker crash"
+echo "Artifact smoke phase: $phase"
+agent_checkpoint_version="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT agent_checkpoint_version FROM execution_jobs WHERE project_id='$project_id' AND id='$agent_job_id';" | tr -d '[:space:]')"
+agent_checkpoint_phase="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT agent_checkpoint->>'phase' FROM execution_jobs WHERE project_id='$project_id' AND id='$agent_job_id';" | tr -d '[:space:]')"
+agent_receipt_status="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT status FROM execution_tool_receipts WHERE project_id='$project_id' AND job_id='$agent_job_id';" | tr -d '[:space:]')"
+agent_artifact_count="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM execution_artifacts WHERE project_id='$project_id' AND job_id='$agent_job_id' AND artifact_type='agent_tool_output' AND content_type='application/json';" | tr -d '[:space:]')"
+test "$agent_checkpoint_version" = "1"
+test "$agent_checkpoint_phase" = "tool.persisted"
+test "$agent_receipt_status" = "completed"
+test "$agent_artifact_count" = "1"
+
+phase="expire the old lease and start a fresh worker"
+echo "Artifact smoke phase: $phase"
+psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+  "UPDATE execution_jobs SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE project_id='$project_id' AND id='$agent_job_id' AND status='leased';" >/dev/null
+docker rm "$agent_worker_name" >/dev/null
+agent_worker_started=0
+docker run -d --name "$agent_restart_worker_name" --network host \
+  --entrypoint /app/ush-worker \
+  -e USH_WORKER_DATABASE_URL="$USH_ARTIFACT_SMOKE_DATABASE_URL" \
+  -e USH_WORKER_API_BASE_URL="$base_url" \
+  -e USH_WORKER_JOB_TYPES=agent_noop \
+  -e USH_WORKER_CONCURRENCY=1 \
+  -e USH_WORKER_POLL_MS=100 \
+  -e USH_WORKER_LEASE_SECONDS=10 \
+  -e USH_ENVIRONMENT=development \
+  "$image" >/dev/null
+agent_restart_worker_started=1
+
+phase="assert restored execution completes exactly once"
+echo "Artifact smoke phase: $phase"
+agent_job_status="pending"
+for _ in $(seq 1 120); do
+  agent_job_status="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT status FROM execution_jobs WHERE project_id='$project_id' AND id='$agent_job_id';" | tr -d '[:space:]')"
+  if [[ "$agent_job_status" == "succeeded" ]]; then break; fi
+  sleep 0.5
+done
+test "$agent_job_status" = "succeeded"
+agent_checkpoint_version="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT agent_checkpoint_version FROM execution_jobs WHERE project_id='$project_id' AND id='$agent_job_id';" | tr -d '[:space:]')"
+agent_checkpoint_phase="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT agent_checkpoint->>'phase' FROM execution_jobs WHERE project_id='$project_id' AND id='$agent_job_id';" | tr -d '[:space:]')"
+agent_receipt_status="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT status FROM execution_tool_receipts WHERE project_id='$project_id' AND job_id='$agent_job_id';" | tr -d '[:space:]')"
+agent_artifact_count="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM execution_artifacts WHERE project_id='$project_id' AND id='$agent_job_id' AND artifact_type='agent_tool_output' AND content_type='application/json';" | tr -d '[:space:]')"
+agent_attempt_count="$(psql "$USH_ARTIFACT_SMOKE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT attempt_count FROM execution_jobs WHERE project_id='$project_id' AND id='$agent_job_id';" | tr -d '[:space:]')"
+test "$agent_checkpoint_version" = "2"
+test "$agent_checkpoint_phase" = "completed"
+test "$agent_receipt_status" = "completed"
+test "$agent_artifact_count" = "1"
+test "$agent_attempt_count" = "2"
+docker rm -f "$agent_restart_worker_name" >/dev/null
+agent_restart_worker_started=0
+
+echo "Live agent recovery smoke passed: worker crash after checkpoint v1, lease expiry/reassignment, exact artifact restore, checkpoint v2 CAS, one completed receipt/artifact, and successful job completion."
 
 echo "S3-compatible artifact API smoke passed: project/worker upload-download SHA-256, lease/project isolation, private headers, validation, size bounds and integrity mismatch."

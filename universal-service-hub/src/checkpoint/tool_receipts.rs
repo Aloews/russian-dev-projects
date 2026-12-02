@@ -539,6 +539,30 @@ mod tests {
             store.reserve(&uncertain, lease).await.unwrap(),
             ToolReceiptReservation::Uncertain
         );
+        // A crash after object-store upload but before receipt completion can be
+        // reconciled from the exact idempotency-keyed artifact without replay.
+        let reconciled_artifact = Uuid::new_v4();
+        let reconciled_sha = "d".repeat(64);
+        sqlx::query(
+            "INSERT INTO execution_artifacts (id,project_id,job_id,task_id,artifact_type,storage_backend,storage_key,content_sha256,size_bytes,content_type,idempotency_key) VALUES ($1,$2,$3,$4,'agent_tool_output','test','receipt-reconciled-object',$5,1,'application/json',$6)"
+        )
+            .bind(reconciled_artifact)
+            .bind(&project)
+            .bind(job)
+            .bind(task)
+            .bind(&reconciled_sha)
+            .bind(&uncertain.idempotency_key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        store.complete(&uncertain, lease, reconciled_artifact, &reconciled_sha).await.unwrap();
+        assert_eq!(
+            store.reserve(&uncertain, lease).await.unwrap(),
+            ToolReceiptReservation::Completed {
+                artifact_id: reconciled_artifact,
+                sha256: reconciled_sha,
+            }
+        );
         let changed_uncertain = ToolReceiptIdentity::new(
             project.clone(), job, task, uncertain.action_id, uncertain.tool_id.clone(),
             uncertain.tool_version, "c".repeat(64),
