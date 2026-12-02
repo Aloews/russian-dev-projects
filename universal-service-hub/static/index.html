@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Universal Service Hub — Development Center</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">Universal Service Hub / R0</p>
+        <h1>Development Center</h1>
+        <p class="lede">Create a bounded task, inspect its local-model plan, approve an execution ceiling and retrieve the persisted result. Execution is text-only and non-billable.</p>
+      </div>
+      <div class="status-mark">PROJECT-SCOPED<br>POSTGRESQL</div>
+    </header>
+    <div class="workspace">
+      <aside class="control-panel">
+        <section>
+          <div class="section-head"><span class="index">01</span><h2>Project access</h2></div>
+          <label for="project-id">Project ID</label>
+          <input id="project-id" autocomplete="off" placeholder="project-id">
+          <label for="access-token">Project owner token</label>
+          <input id="access-token" type="password" autocomplete="off" placeholder="Bearer token">
+          <div class="button-row">
+            <button id="connect" class="button button-primary">Connect</button>
+            <button id="refresh" class="button button-quiet" disabled>Refresh</button>
+          </div>
+          <p class="hint">The token remains in this tab's memory. It is not stored in localStorage or cookies. Re-enter it after reloading the page.</p>
+        </section>
+        <div class="rule"></div>
+        <section>
+          <div class="section-head"><span class="index">02</span><h2>New task</h2></div>
+          <label for="task-title">Task title</label>
+          <input id="task-title" maxlength="120" placeholder="What should be delivered?">
+          <label for="task-prompt">Task request</label>
+          <textarea id="task-prompt" maxlength="8000" placeholder="Describe the requested text deliverable and its constraints."></textarea>
+          <label for="max-steps">Maximum plan steps</label>
+          <input id="max-steps" type="number" min="1" max="8" value="5">
+          <button id="create-task" class="button button-primary button-wide" disabled>Create and plan</button>
+          <p class="hint">Only the configured local inference endpoint is used. Missing or unreachable local inference is recorded as a blocker; there is no cloud-provider fallback.</p>
+        </section>
+      </aside>
+      <main class="task-area">
+        <div class="task-heading">
+          <div><p class="eyebrow">Execution ledger</p><h2>Tasks</h2></div>
+          <span id="task-count" class="muted">Not connected</span>
+        </div>
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <div id="task-list" class="task-list">
+          <div class="empty-state"><span class="empty-symbol">◎</span><strong>Workspace is not connected</strong><p>Enter a project ID and owner token to read the PostgreSQL task ledger.</p></div>
+        </div>
+      </main>
+    </div>
+    <footer><span>R0 / TEXT-ONLY WORKER</span><span>NO SHELL · NO GIT · NO PAID PROVIDERS</span></footer>
+  </div>
+</body>
+</html>
