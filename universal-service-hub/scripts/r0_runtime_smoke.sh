@@ -24,7 +24,7 @@ cleanup() {
 trap cleanup EXIT
 
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-python3 universal-service-hub/tests/local_model_fixture.py >"$FIXTURE_LOG" 2>&1 &
+python3 tests/local_model_fixture.py >"$FIXTURE_LOG" 2>&1 &
 FIXTURE_PID=$!
 sleep 1
 
@@ -66,8 +66,10 @@ wait_ready
 curl -fsS -D /tmp/ush-r0-root-headers -o /tmp/ush-r0-root.html "$API/"
 grep -q "Development Center" /tmp/ush-r0-root.html
 grep -qi "content-security-policy:.*script-src 'self'" /tmp/ush-r0-root-headers
-curl -fsS "$API/assets/styles.css" | grep -q "control-panel"
-if curl -fsS "$API/assets/app.js" | grep -Eq 'localStorage|sessionStorage'; then
+curl -fsS -o /tmp/ush-r0-styles.css "$API/assets/styles.css"
+grep -q "control-panel" /tmp/ush-r0-styles.css
+curl -fsS -o /tmp/ush-r0-app.js "$API/assets/app.js"
+if grep -Eq 'localStorage|sessionStorage' /tmp/ush-r0-app.js; then
   echo "Browser UI must not persist bearer credentials" >&2
   exit 1
 fi
