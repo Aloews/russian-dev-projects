@@ -85,7 +85,8 @@
       budget.min = "0.01";
       budget.max = "100000";
       budget.step = "0.01";
-      budget.value = "1.00";
+      budget.value = "";
+      budget.placeholder = "USD ceiling";
       budget.setAttribute("aria-label", "Approved budget ceiling in USD");
       const approve = actionButton("Approve budget", async () => {
         try {
@@ -98,7 +99,18 @@
           await loadTasks();
         } catch (error) { showNotice(error.message, true); }
       }, true);
-      actions.append(budget, approve);
+      const deny = actionButton("Deny execution", async () => {
+        try {
+          await api(taskPath(task.id, "/approvals"), "POST", {
+            decision: "denied",
+            budget_usd: 0,
+            note: "Owner denied R0 execution"
+          });
+          showNotice("Execution denied. The task remains unqueued.", false);
+          await loadTasks();
+        } catch (error) { showNotice(error.message, true); }
+      }, false);
+      actions.append(budget, approve, deny);
     }
     if (task.status === "approved") {
       actions.append(actionButton("Queue non-billable execution", async () => {

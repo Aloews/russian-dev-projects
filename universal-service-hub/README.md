@@ -171,7 +171,7 @@ The current R0 implementation branch adds a same-origin Development Center at `/
 - `POST /v1/projects/{project_id}/tasks` — persist a request and obtain a schema-validated plan from the explicitly configured local model.
 - `GET /v1/projects/{project_id}/tasks` and `GET /v1/projects/{project_id}/tasks/{task_id}` — read tasks, plans, attempts and event history from PostgreSQL.
 - `POST /v1/projects/{project_id}/tasks/{task_id}/plan` — retry planning for a blocked task that has no stored plan.
-- `POST /v1/projects/{project_id}/tasks/{task_id}/approvals` — append an owner decision. An approval requires a positive USD ceiling.
+- `POST /v1/projects/{project_id}/tasks/{task_id}/approvals` — append an owner decision. The owner can explicitly approve a positive USD ceiling or deny execution; the budget field is blank by default.
 - `POST /v1/projects/{project_id}/tasks/{task_id}/execute` — queue only a task with the latest positive approval.
 - `GET /v1/projects/{project_id}/tasks/{task_id}/artifacts` — read the persisted Markdown result and SHA-256 checksum.
 

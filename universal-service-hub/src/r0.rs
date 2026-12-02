@@ -72,7 +72,7 @@ struct WorkItem {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CreateTask {
+pub(super) struct CreateTask {
     title: String,
     prompt: String,
     #[serde(default = "default_steps")]
@@ -85,7 +85,7 @@ fn default_steps() -> usize {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Approval {
+pub(super) struct Approval {
     decision: String,
     budget_usd: f64,
     note: Option<String>,

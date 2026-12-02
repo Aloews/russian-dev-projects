@@ -123,10 +123,18 @@ test "$(http_status -X POST "$API/v1/projects/$PROJECT_ONE/tasks/$TASK_ID/execut
 test "$(http_status -X POST "$API/v1/projects/$PROJECT_ONE/tasks/$TASK_ID/approvals" \
   -H "Authorization: Bearer $OWNER_ONE" -H "Content-Type: application/json" \
   -d '{"decision":"approved","budget_usd":0,"note":"must reject"}')" = "422"
+curl -fsS -X POST "$API/v1/projects/$PROJECT_ONE/tasks/$TASK_ID/approvals" \
+  -H "Authorization: Bearer $OWNER_ONE" -H "Content-Type: application/json" \
+  -d '{"decision":"denied","budget_usd":0,"note":"explicit denial smoke"}' >/dev/null
+test "$(http_status -X POST "$API/v1/projects/$PROJECT_ONE/tasks/$TASK_ID/execute" \
+  -H "Authorization: Bearer $OWNER_ONE")" = "409"
 
-# A different tenant cannot read the task; a viewer can read but cannot create or approve.
+# A different tenant cannot read or approve the task; a viewer can read but cannot create or approve.
 test "$(http_status "$API/v1/projects/$PROJECT_ONE/tasks/$TASK_ID" \
   -H "Authorization: Bearer $OWNER_TWO")" = "403"
+test "$(http_status -X POST "$API/v1/projects/$PROJECT_ONE/tasks/$TASK_ID/approvals" \
+  -H "Authorization: Bearer $OWNER_TWO" -H "Content-Type: application/json" \
+  -d '{"decision":"approved","budget_usd":3.00}')" = "403"
 test "$(http_status -X POST "$API/v1/projects/$PROJECT_ONE/tasks" \
   -H "Authorization: Bearer $VIEWER" -H "Content-Type: application/json" \
   -d "$TASK_BODY")" = "403"
