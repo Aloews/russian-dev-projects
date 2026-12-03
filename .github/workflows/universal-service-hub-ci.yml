@@ -125,7 +125,7 @@ jobs:
           USH_DB_PASSWORD: ush-ci-db-password-with-at-least-32-characters
           USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
         run: |
-          bash -n scripts/dev-up.sh scripts/dev-down.sh
+          bash -n scripts/dev-up.sh scripts/dev-down.sh scripts/smoke-real-ollama.sh
           node --check scripts/test-dev-center-idempotency.mjs
           node scripts/test-dev-center-idempotency.mjs
           docker compose --env-file .env.example -f compose.yml config -q
@@ -488,4 +488,11 @@ jobs:
             "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/artifacts/$artifact_id")
           test "$artifact_cross_project" = "403"
           echo "R0 API, PostgreSQL, worker crash-recovery and artifact read-back smoke passed; model response came from a CI fixture, not real inference."
+
+      - name: Real local Qwen structured-plan and worker smoke
+        env:
+          USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
+          USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
+          USH_REAL_MODEL_NAME: qwen2.5-coder:1.5b
+        run: bash scripts/smoke-real-ollama.sh
 

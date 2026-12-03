@@ -39,6 +39,7 @@ const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 assert.equal(scripts.length, 1, "Development Center must contain exactly one script");
 
 const elements = new Map();
+const createdElements = [];
 const getElement = (id) => {
   if (!elements.has(id)) elements.set(id, new Element(id));
   return elements.get(id);
@@ -58,6 +59,26 @@ const createKeys = [];
 let createCalls = 0;
 let randomCounter = 0;
 let firstCreateAttempt = true;
+let showArtifacts = false;
+let artifactReadCount = 0;
+
+const persistedTask = {
+  id: "task-1",
+  project_id: "r0-project",
+  title: "A completed task",
+  description: "A persisted result",
+  acceptance_criteria: ["The artifact is stored"],
+  status: "succeeded",
+  plan: {
+    summary: "A bounded plan",
+    model: "qwen2.5-coder:1.5b",
+    steps: [{ id: "write", title: "Write artifact", status: "succeeded", result_summary: "Done" }],
+  },
+  budget: { approved_at: "2026-12-03T00:00:00Z", max_spend_micros: 1000000, currency: "USD" },
+  actual_cost_micros: 0,
+  execution_summary: "The result is persisted.",
+  artifacts: [{ id: "artifact-1", path: "artifacts/result.md" }],
+};
 
 async function fetchStub(path, options = {}) {
   const method = options.method ?? "GET";
@@ -83,7 +104,21 @@ async function fetchStub(path, options = {}) {
     };
   }
   if (method === "GET" && path === "/v1/projects/r0-project/tasks") {
-    return { ok: true, status: 200, json: async () => [] };
+    return { ok: true, status: 200, json: async () => (showArtifacts ? [persistedTask] : []) };
+  }
+  if (method === "GET" && path === "/v1/projects/r0-project/tasks/task-1/artifacts/artifact-1") {
+    artifactReadCount += 1;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: "artifact-1",
+        path: "artifacts/result.md",
+        content_type: "text/markdown",
+        content: "# Persisted result\\n\\nRead back from PostgreSQL.",
+        sha256: "abc123",
+      }),
+    };
   }
   throw new Error("Unexpected request: " + method + " " + path);
 }
@@ -91,7 +126,11 @@ async function fetchStub(path, options = {}) {
 const context = {
   document: {
     getElementById: getElement,
-    createElement: (tag) => new Element(tag),
+    createElement: (tag) => {
+      const element = new Element(tag);
+      createdElements.push(element);
+      return element;
+    },
   },
   fetch: fetchStub,
   crypto: {
@@ -138,4 +177,17 @@ await createButton.click();
 assert.equal(createCalls, 3, "Explicit new-task reset must allow an intentional duplicate");
 assert.notEqual(createKeys[2], createKeys[1], "A deliberately new task must get a fresh idempotency key");
 
-console.log("Development Center idempotency and retry tests passed.");
+showArtifacts = true;
+await getElement("load").click();
+const collect = (element) => [element, ...element.children.flatMap(collect)];
+const openArtifact = collect(getElement("tasks")).find((element) => element.textContent === "Open artifacts/result.md");
+assert.ok(openArtifact, "Reloaded tasks must render the persisted artifact link");
+await openArtifact.click();
+assert.equal(artifactReadCount, 1, "Opening the artifact must request its persisted content");
+assert.ok(
+  createdElements.some((element) => element.id === "pre" && element.textContent.includes("Read back from PostgreSQL")),
+  "The artifact content must be rendered after an authenticated API read",
+);
+assert.match(getElement("message").textContent, /SHA-256 abc123/);
+
+console.log("Development Center retry, artifact read-back and rendering tests passed.");
