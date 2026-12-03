@@ -1190,12 +1190,24 @@ async fn claim_next_task(
                 attempt_count, lease_token
          FROM ush_tasks
          WHERE (
-             status = 'approved'
+             project_id = (
+                 SELECT principal.project_id
+                 FROM ush_worker_principals principal
+                 WHERE principal.principal_role = SESSION_USER
+                   AND principal.active
+             )
+             AND status = 'approved'
              AND budget_approved_at IS NOT NULL
              AND budget_cap_micros > 0
              AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
          ) OR (
-             status = 'running'
+             project_id = (
+                 SELECT principal.project_id
+                 FROM ush_worker_principals principal
+                 WHERE principal.principal_role = SESSION_USER
+                   AND principal.active
+             )
+             AND status = 'running'
              AND lease_expires_at <= NOW()
              AND attempt_count < $1
          )
@@ -1523,6 +1535,7 @@ async fn fail_claimed_task(
              END,
              updated_at = NOW()
          WHERE id = $2
+           AND project_id = $6
            AND status = 'running'
            AND lease_owner = $3
            AND lease_token = $4
@@ -1534,6 +1547,7 @@ async fn fail_claimed_task(
     .bind(&claim.worker_id)
     .bind(claim.lease_token)
     .bind(claim.task.attempt_no)
+    .bind(&claim.task.project_id)
     .execute(&mut *transaction)
     .await?;
 
@@ -1694,11 +1708,26 @@ pub(super) async fn run_worker(db: PgPool) -> anyhow::Result<()> {
         .build()?;
     let worker_id = format!("worker-{}", Uuid::new_v4());
     let lease_seconds = worker_lease_seconds();
-    tracing::info!(
-        worker_id,
-        lease_seconds,
-        "Universal Service Hub local task worker started"
-    );
+    let bound_project: Option<String> = sqlx::query_scalar(
+        "SELECT project_id FROM ush_worker_principals
+         WHERE principal_role = SESSION_USER AND active"
+    )
+    .fetch_optional(&db)
+    .await?;
+    if let Some(project_id) = bound_project.as_deref() {
+        tracing::info!(
+            worker_id,
+            project_id,
+            lease_seconds,
+            "Universal Service Hub project-scoped worker started"
+        );
+    } else {
+        tracing::warn!(
+            worker_id,
+            lease_seconds,
+            "Worker login has no active project binding; PostgreSQL RLS will return no task payloads"
+        );
+    }
 
     loop {
         let (base_url, model) = match local_model_settings() {
