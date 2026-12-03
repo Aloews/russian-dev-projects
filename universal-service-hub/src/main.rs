@@ -284,6 +284,21 @@ fn configured_worker_binding() -> anyhow::Result<Option<(String, String)>> {
     Ok(Some((project_id, worker_role)))
 }
 
+fn validate_worker_principal_binding(
+    existing_project: Option<&str>,
+    active: bool,
+    requested_project: &str,
+) -> Result<(), &'static str> {
+    match existing_project {
+        None => Ok(()),
+        Some(existing) if existing != requested_project => {
+            Err("worker_role_already_bound_to_another_project")
+        }
+        Some(_) if !active => Err("worker_principal_inactive"),
+        Some(_) => Ok(()),
+    }
+}
+
 async fn register_worker_principal(
     transaction: &mut Transaction<'_, Postgres>,
     worker_role: &str,
@@ -308,12 +323,10 @@ async fn register_worker_principal(
         return Err("worker_database_role_missing");
     }
 
-    let result = sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO ush_worker_principals (principal_role, project_id, active)
          VALUES ($1::name, $2, TRUE)
-         ON CONFLICT (principal_role) DO UPDATE
-           SET active = TRUE, updated_at = NOW()
-         WHERE ush_worker_principals.project_id = EXCLUDED.project_id"
+         ON CONFLICT (principal_role) DO NOTHING"
     )
     .bind(worker_role)
     .bind(project_id)
@@ -321,9 +334,24 @@ async fn register_worker_principal(
     .await
     .map_err(|_| "worker_principal_store_failed")?;
 
-    if result.rows_affected() != 1 {
-        return Err("worker_role_already_bound_to_another_project");
+    if inserted.rows_affected() == 1 {
+        return Ok(());
     }
+
+    let existing = sqlx::query(
+        "SELECT project_id, active
+         FROM ush_worker_principals
+         WHERE principal_role = $1::name
+         FOR UPDATE"
+    )
+    .bind(worker_role)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| "worker_principal_store_failed")?
+    .ok_or("worker_principal_store_failed")?;
+    let existing_project: String = existing.get("project_id");
+    let active: bool = existing.get("active");
+    validate_worker_principal_binding(Some(&existing_project), active, project_id)?;
     Ok(())
 }
 
@@ -1421,6 +1449,26 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_principal_binding_never_rebinds_or_reactivates() {
+        assert_eq!(
+            validate_worker_principal_binding(None, false, "project-a"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_worker_principal_binding(Some("project-a"), true, "project-a"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_worker_principal_binding(Some("project-a"), false, "project-a"),
+            Err("worker_principal_inactive")
+        );
+        assert_eq!(
+            validate_worker_principal_binding(Some("project-b"), true, "project-a"),
+            Err("worker_role_already_bound_to_another_project")
+        );
+    }
 
     #[test]
     fn bearer_parser_accepts_only_long_bearer_tokens() {
