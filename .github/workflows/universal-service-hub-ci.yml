@@ -619,6 +619,51 @@ jobs:
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
             psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
               -c "DROP POLICY ush_tasks_permissive_negative_control ON ush_tasks"
+
+          # Provision a second independent login and prove the inverse direction.
+          docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password \
+            -v "$PWD/scripts/provision-worker-tenant-role.sql:/provision-worker-tenant-role.sql:ro" \
+            postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
+              -v ON_ERROR_STOP=1 \
+              -v worker_password="ush-other-worker-password-with-32-characters" \
+              -v worker_role=ush_worker_other \
+              -v worker_project_id=r0-other-project \
+              -f /provision-worker-tenant-role.sql
+          worker_b_scope=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-other-worker-password-with-32-characters postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_other -d ush_test -c \
+              "SELECT session_user = 'ush_worker_other' AND
+                 (SELECT count(*) FROM ush_tasks) = 1 AND
+                 (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 1 AND
+                 (SELECT count(*) FROM ush_tasks WHERE id = '$task_id') = 0 AND
+                 (SELECT count(*) FROM ush_task_steps) = 2 AND
+                 (SELECT count(*) FROM ush_task_attempts) = 1 AND
+                 (SELECT count(*) FROM ush_task_artifacts) = 1 AND
+                 (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND
+                 (SELECT project_id FROM ush_worker_project_bindings) = 'r0-other-project' AND
+                 EXISTS (SELECT 1 FROM ush_task_artifacts WHERE content = 'other tenant artifact')")
+          test "$worker_b_scope" = "t"
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DELETE FROM ush_worker_project_bindings WHERE role_name = 'ush_worker_other'"
+          worker_b_revoked=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-other-worker-password-with-32-characters postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_other -d ush_test -c \
+              "SELECT (SELECT count(*) FROM ush_worker_project_bindings) = 0 AND
+                 (SELECT count(*) FROM ush_tasks) = 0 AND
+                 (SELECT count(*) FROM ush_task_steps) = 0 AND
+                 (SELECT count(*) FROM ush_task_attempts) = 0 AND
+                 (SELECT count(*) FROM ush_task_artifacts) = 0")
+          test "$worker_b_revoked" = "t"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_other:ush-other-worker-password-with-32-characters@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-revoked-check.log 2>&1; then
+            echo "Worker unexpectedly passed healthcheck after tenant binding revocation"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-revoked-check.log
           other_task_update=$(docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
             psql -At -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
