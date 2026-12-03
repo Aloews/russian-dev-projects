@@ -14,6 +14,40 @@ CREATE TABLE IF NOT EXISTS ush_worker_project_bindings (
 
 REVOKE ALL ON TABLE ush_worker_project_bindings FROM PUBLIC;
 
+-- Convert the former shared worker login into a non-login privilege group.
+-- Any inherited admin role or object ownership would defeat this boundary.
+DO $
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker') THEN
+        CREATE ROLE ush_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+            NOREPLICATION NOBYPASSRLS;
+    ELSE
+        ALTER ROLE ush_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+            NOREPLICATION NOBYPASSRLS;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_auth_members membership
+        JOIN pg_roles member_role ON member_role.oid = membership.member
+        WHERE member_role.rolname = 'ush_worker'
+    ) THEN
+        RAISE EXCEPTION 'ush_worker inherits another PostgreSQL role; refusing tenant RLS rollout';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_shdepend dependency
+        JOIN pg_roles owned_role ON owned_role.oid = dependency.refobjid
+        WHERE dependency.refclassid = 'pg_authid'::regclass
+          AND dependency.deptype = 'o'
+          AND owned_role.rolname = 'ush_worker'
+    ) THEN
+        RAISE EXCEPTION 'ush_worker owns database objects; refusing tenant RLS rollout';
+    END IF;
+END
+$;
+
 ALTER TABLE ush_worker_project_bindings ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY ush_worker_binding_select_self
