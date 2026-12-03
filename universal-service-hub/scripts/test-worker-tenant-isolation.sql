@@ -166,6 +166,22 @@ BEGIN
         RAISE EXCEPTION 'worker A read child rows belonging to project B';
     END IF;
 
+    -- The production claim predicate is project-derived from SESSION_USER.
+    SELECT count(*) INTO visible_count
+      FROM public.ush_tasks
+     WHERE project_id = (
+               SELECT principal.project_id
+               FROM public.ush_worker_principals principal
+               WHERE principal.principal_role = SESSION_USER
+                 AND principal.active
+           )
+       AND status = 'running'
+       AND lease_expires_at <= NOW()
+       AND id = '00000000-0000-0000-0000-0000000000b1';
+    IF visible_count <> 0 THEN
+        RAISE EXCEPTION 'worker A claimed a task from project B';
+    END IF;
+
     -- Forged heartbeat for B with the real B project/owner/token tuple.
     UPDATE public.ush_tasks
        SET lease_expires_at = NOW() + INTERVAL '1 minute'
@@ -198,6 +214,25 @@ BEGIN
     GET DIAGNOSTICS affected_count = ROW_COUNT;
     IF affected_count <> 0 THEN
         RAISE EXCEPTION 'worker A completed/failed project B task';
+    END IF;
+
+    UPDATE public.ush_tasks
+       SET status = 'succeeded',
+           execution_summary = 'forged cross-project completion',
+           completed_at = NOW(),
+           lease_owner = NULL,
+           lease_token = NULL,
+           lease_expires_at = NULL
+     WHERE id = '00000000-0000-0000-0000-0000000000b1'
+       AND project_id = 'r0-other-project'
+       AND status = 'running'
+       AND lease_owner = 'worker-b-seed'
+       AND lease_token = '00000000-0000-0000-0000-0000000000b3'
+       AND attempt_count = 1
+       AND lease_expires_at > NOW();
+    GET DIAGNOSTICS affected_count = ROW_COUNT;
+    IF affected_count <> 0 THEN
+        RAISE EXCEPTION 'worker A completed project B task';
     END IF;
 
     UPDATE public.ush_task_attempts
@@ -248,6 +283,22 @@ END
 $$;
 
 RESET SESSION AUTHORIZATION;
+
+DO $
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.ush_tasks
+        WHERE id = '00000000-0000-0000-0000-0000000000b1'
+          AND status = 'running'
+          AND lease_owner = 'worker-b-seed'
+          AND lease_token = '00000000-0000-0000-0000-0000000000b3'
+          AND attempt_count = 1
+    ) THEN
+        RAISE EXCEPTION 'project B task was mutated by worker A';
+    END IF;
+END
+$;
+
 SET SESSION AUTHORIZATION ush_worker_other;
 
 DO $$
