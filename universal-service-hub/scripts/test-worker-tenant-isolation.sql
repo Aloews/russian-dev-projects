@@ -123,6 +123,14 @@ BEGIN
         RAISE EXCEPTION 'worker A enumerated project B task payload';
     END IF;
 
+    SELECT count(*) INTO visible_count
+      FROM public.ush_tasks
+     WHERE status = 'approved'
+       AND project_id = 'r0-other-project';
+    IF visible_count <> 0 THEN
+        RAISE EXCEPTION 'worker A claim query discovered project B approved work';
+    END IF;
+
     IF EXISTS (
         SELECT 1 FROM public.ush_task_steps
         WHERE task_id = '00000000-0000-0000-0000-0000000000b1'
@@ -158,6 +166,14 @@ BEGIN
     GET DIAGNOSTICS affected_count = ROW_COUNT;
     IF affected_count <> 0 THEN
         RAISE EXCEPTION 'worker A updated project B attempt';
+    END IF;
+
+    UPDATE public.ush_task_steps
+       SET status = 'failed'
+     WHERE task_id = '00000000-0000-0000-0000-0000000000b1';
+    GET DIAGNOSTICS affected_count = ROW_COUNT;
+    IF affected_count <> 0 THEN
+        RAISE EXCEPTION 'worker A updated project B step';
     END IF;
 
     BEGIN
