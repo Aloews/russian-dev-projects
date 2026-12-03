@@ -5,62 +5,7 @@
 
 -- Names are deliberately restricted so deployments cannot provision arbitrary
 -- PostgreSQL roles through this helper.
-SELECT (:'worker_role' ~ '^ush_worker_[a-z0-9_]{1,48}
-SELECT format(
-    'CREATE ROLE %I LOGIN INHERIT PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 5',
-    :'worker_role',
-    :'worker_password'
-)
-WHERE NOT EXISTS (
-    SELECT 1 FROM pg_roles WHERE rolname = :'worker_role'
-)
-\gexec
-
-SELECT format(
-    'ALTER ROLE %I LOGIN INHERIT PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 5',
-    :'worker_role',
-    :'worker_password'
-)
-\gexec
-
-SELECT format('GRANT ush_worker TO %I', :'worker_role')
-\gexec
-
--- Never silently rebind an existing login to a different tenant.
-INSERT INTO ush_worker_project_bindings(role_name, project_id)
-VALUES (:'worker_role'::name, :'worker_project_id')
-ON CONFLICT (role_name) DO NOTHING;
-
-SELECT EXISTS (
-    SELECT 1
-    FROM ush_worker_project_bindings
-    WHERE role_name = :'worker_role'::name
-      AND project_id = :'worker_project_id'
-) AS mapping_matches \gset
-\if :mapping_matches
-\else
-  \echo 'worker_role is already bound to another project'
-  \quit 3
-\endif
-
--- Assert the role can connect but cannot bypass RLS or administer the cluster.
-SELECT EXISTS (
-    SELECT 1
-    FROM pg_roles
-    WHERE rolname = :'worker_role'
-      AND rolcanlogin
-      AND NOT rolsuper
-      AND NOT rolcreatedb
-      AND NOT rolcreaterole
-      AND NOT rolreplication
-      AND NOT rolbypassrls
-) AS role_is_bounded \gset
-\if :role_is_bounded
-\else
-  \echo 'worker_role has unsafe PostgreSQL privileges'
-  \quit 3
-\endif
-) AS role_name_valid \gset
+SELECT (:'worker_role' ~ '^ush_worker_[a-z0-9_]{1,48}$') AS role_name_valid \gset
 \if :role_name_valid
 \else
   \echo 'worker_role must match ush_worker_<lowercase identifier>'
@@ -74,7 +19,9 @@ SELECT (length(:'worker_password') >= 32) AS password_valid \gset
   \quit 3
 \endif
 
-SELECT EXISTS (SELECT 1 FROM projects WHERE id = :'worker_project_id') AS project_exists \gset
+SELECT EXISTS (
+    SELECT 1 FROM projects WHERE id = :'worker_project_id'
+) AS project_exists \gset
 \if :project_exists
 \else
   \echo 'worker_project_id must identify an existing project'
@@ -95,6 +42,7 @@ SELECT NOT EXISTS (
   \quit 3
 \endif
 
+-- Never rotate credentials or mutate the role when its tenant binding differs.
 SELECT NOT EXISTS (
     SELECT 1
     FROM ush_worker_project_bindings
@@ -107,6 +55,7 @@ SELECT NOT EXISTS (
   \quit 3
 \endif
 
+-- Object ownership bypasses RLS, even when inherited through SET ROLE.
 SELECT NOT EXISTS (
     SELECT 1
     FROM pg_shdepend dependency
@@ -141,33 +90,35 @@ SELECT format(
 SELECT format('GRANT ush_worker TO %I', :'worker_role')
 \gexec
 
--- Never silently rebind an existing login to a different tenant.
 INSERT INTO ush_worker_project_bindings(role_name, project_id)
 VALUES (:'worker_role'::name, :'worker_project_id')
 ON CONFLICT (role_name) DO NOTHING;
 
-SELECT CASE
-    WHEN EXISTS (
-        SELECT 1
-        FROM ush_worker_project_bindings
-        WHERE role_name = :'worker_role'::name
-          AND project_id = :'worker_project_id'
-    ) THEN 1
-    ELSE 1 / 0
-END;
+SELECT EXISTS (
+    SELECT 1
+    FROM ush_worker_project_bindings
+    WHERE role_name = :'worker_role'::name
+      AND project_id = :'worker_project_id'
+) AS mapping_matches \gset
+\if :mapping_matches
+\else
+  \echo 'worker_role is already bound to another project'
+  \quit 3
+\endif
 
--- Assert the role can connect but cannot bypass RLS or administer the cluster.
-SELECT CASE
-    WHEN EXISTS (
-        SELECT 1
-        FROM pg_roles
-        WHERE rolname = :'worker_role'
-          AND rolcanlogin
-          AND NOT rolsuper
-          AND NOT rolcreatedb
-          AND NOT rolcreaterole
-          AND NOT rolreplication
-          AND NOT rolbypassrls
-    ) THEN 1
-    ELSE 1 / 0
-END;
+SELECT EXISTS (
+    SELECT 1
+    FROM pg_roles
+    WHERE rolname = :'worker_role'
+      AND rolcanlogin
+      AND NOT rolsuper
+      AND NOT rolcreatedb
+      AND NOT rolcreaterole
+      AND NOT rolreplication
+      AND NOT rolbypassrls
+) AS role_is_bounded \gset
+\if :role_is_bounded
+\else
+  \echo 'worker_role has unsafe PostgreSQL privileges'
+  \quit 3
+\endif
