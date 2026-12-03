@@ -187,7 +187,8 @@ docker run -d --name "$worker_container" --network host \
   universal-service-hub:test >/dev/null
 
 succeeded=0
-for attempt in $(seq 1 90); do
+# One bounded generation may take up to 150 seconds on a CPU-only CI runner.
+for _ in $(seq 1 180); do
   task_state=$(curl_owner -fsS "$base_url/v1/projects/$project_id/tasks/$task_id") || {
     diagnose_worker
     exit 1
