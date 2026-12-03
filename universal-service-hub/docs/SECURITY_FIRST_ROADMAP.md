@@ -252,3 +252,11 @@ Baseline inspected on `main` at base commit `75d35c32c697c096986635e9e56ce419595
 ### Status of this documentation increment
 
 The documentation changes are tracked in [PR #41](https://github.com/Aloews/russian-dev-projects/pull/41). CI status is intentionally not hard-coded in this file because every push changes the PR head. Reviewers must inspect the live PR head SHA and its associated workflow/check results at review time. A green run for an earlier SHA is not evidence for a later revision.
+
+### S2 incremental worker queue isolation — candidate only (2026-12-03)
+
+A draft implementation increment exists on `fix/ush-worker-tenant-isolation-20261203`, based on R0 PR #118. It adds PostgreSQL RLS around task payloads, steps, attempts and artifacts. Worker row visibility is derived from the authenticated database login (`SESSION_USER`) and a single project binding; the login does not choose its own tenant. Worker logins inherit a non-login, non-superuser role with no `BYPASSRLS`; direct grants and self-service principal-table writes are removed.
+
+The candidate also adds API-side binding validation, refuses cross-project rebinding and refuses to reactivate an inactive worker principal, scopes claim/failure writes, and includes a two-principal PostgreSQL negative-control test.
+
+**Status: NOT_VERIFIED.** The exact-head migration, RLS, CI and Compose checks must pass before this can count as a tenant-isolation control. The current local Compose adapter provisions one worker login/project pair; production needs a secure lifecycle for independently provisioned per-project worker identities, credentials, rotation and revocation. No production rollout or security certification is implied.
