@@ -37,9 +37,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: universal-service-hub-${{ github.event.pull_request.head.ref || github.ref_name }}
-  # Preserve useful exact-head runs, especially the real local-model and browser acceptance checks.
-  cancel-in-progress: false
+  # Keep immutable candidate runs independent; a slow model probe must not block a newer SHA.
+  group: universal-service-hub-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
   test:
