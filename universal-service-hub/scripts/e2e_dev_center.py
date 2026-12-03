@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Real Chromium E2E for the project-scoped Development Center."""
 
 from __future__ import annotations
