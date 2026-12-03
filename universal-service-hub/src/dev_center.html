@@ -54,12 +54,12 @@
     <div class="columns">
       <section class="panel">
         <h2>Workspace connection</h2>
-        <label for="token">Owner or administrator API token</label>
+        <label for="token">Project owner API token</label>
         <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer token (not stored)">
         <label for="project">Project ID</label>
         <input id="project" autocomplete="off" spellcheck="false" placeholder="registered-project-id">
         <button id="load" class="secondary wide" type="button">Load persisted tasks</button>
-        <div class="notice">The token remains in this page's memory only. Use a project owner token for the selected project; an administrator token can access registered projects.</div>
+        <div class="notice">The token remains in this page's memory only. Use an owner token issued for the selected project. Administrator credentials are not accepted by task endpoints.</div>
         <h2 style="margin-top:28px">New task</h2>
         <label for="title">Task title</label>
         <input id="title" maxlength="160" placeholder="One bounded outcome">
