@@ -3,6 +3,8 @@
 -- PSQL variables: worker_role, worker_password, worker_project_id.
 \set ON_ERROR_STOP on
 
+BEGIN;
+
 -- Names are deliberately restricted so deployments cannot provision arbitrary
 -- PostgreSQL roles through this helper.
 SELECT (:'worker_role' ~ '^ush_worker_[a-z0-9_]{1,48}$') AS role_name_valid \gset
@@ -122,3 +124,5 @@ SELECT EXISTS (
   \echo 'worker_role has unsafe PostgreSQL privileges'
   \quit 3
 \endif
+
+COMMIT;
