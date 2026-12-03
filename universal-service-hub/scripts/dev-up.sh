@@ -87,11 +87,22 @@ if [[ ! "$USH_WORKER_PROJECT_ID" =~ ^[A-Za-z0-9._-]{1,80}$ ]]; then
 fi
 export USH_API_TOKEN USH_DB_PASSWORD USH_WORKER_DB_PASSWORD USH_WORKER_ROLE USH_WORKER_PROJECT_ID
 
-if [[ "${USH_SKIP_BUILD:-0}" == "1" ]]; then
-  docker compose --env-file .env.local -f compose.yml up -d
-else
-  docker compose --env-file .env.local -f compose.yml up --build -d
-fi
+compose_up() {
+  local -a command=(docker compose --env-file .env.local -f compose.yml up -d)
+  if [[ "${USH_SKIP_BUILD:-0}" != "1" ]]; then
+    command=(docker compose --env-file .env.local -f compose.yml up --build -d)
+  fi
+
+  if ! "${command[@]}"; then
+    local status=$?
+    echo "Universal Service Hub Compose startup failed; collecting container diagnostics." >&2
+    docker compose --env-file .env.local -f compose.yml ps -a >&2 || true
+    docker compose --env-file .env.local -f compose.yml logs --no-color --tail=250 postgres worker-role-init hub worker-tenant-init worker >&2 || true
+    return "${status:-1}"
+  fi
+}
+
+compose_up
 
 base_url="http://127.0.0.1:${PORT:-8000}"
 ready=0
