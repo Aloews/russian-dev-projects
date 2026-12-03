@@ -200,9 +200,9 @@ jobs:
                 AND NOT has_table_privilege('ush_worker','ush_worker_principals','INSERT')
                 AND NOT has_table_privilege('ush_worker','ush_worker_principals','UPDATE')
                 AND NOT has_table_privilege('ush_worker','ush_worker_principals','DELETE')
-                AND NOT (SELECT rolcanlogin AND rolsuper = false AND rolbypassrls = false
-                         AND rolcreatedb = false AND rolcreaterole = false
-                         AND rolreplication = false
+                AND (SELECT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+                         AND NOT rolcreatedb AND NOT rolcreaterole
+                         AND NOT rolreplication AND rolinherit
                          FROM pg_roles WHERE rolname = 'ush_worker')
                 AND pg_has_role('ush_worker', 'ush_worker_base', 'MEMBER')
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_tasks'::regclass)
