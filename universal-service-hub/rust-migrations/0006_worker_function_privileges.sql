@@ -4,6 +4,17 @@
 -- by the role applying this migration. The worker has no reason to execute
 -- SQL routines: its contract is a bounded set of direct, column-scoped statements.
 
+-- Temporary tables can shadow unqualified application relations in a worker
+-- session. The worker has no SQL-templating feature and does not need TEMP.
+DO $
+BEGIN
+    EXECUTE format(
+        'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC, ush_worker',
+        current_database()
+    );
+END
+$;
+
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, ush_worker;
 
 -- Remove the global default grant for the migration owner. A schema-local
