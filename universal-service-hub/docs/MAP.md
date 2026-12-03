@@ -10,7 +10,7 @@ Build a secure digital-life control plane and universal service aggregator. It c
 
 ## R0 implementation status — 2026-12-03
 
-The R0 release candidate is consolidated on branch `feature/ush-r0-task-planning-20261202` at exact commit `8615a8bc8f93ebd25dde5bcba1cf3b047fe54287`, tracked by draft [PR #118](https://github.com/Aloews/russian-dev-projects/pull/118) against `main`. The former stacked security increment PR #120 was incorporated into this branch and is now closed as empty; no change was merged to `main`.
+The R0 release candidate is consolidated on branch `feature/ush-r0-task-planning-20261202` at exact commit `c4f2f8b3dfb82880d5570fdb1c970f35fe9acc46`, tracked by draft [PR #118](https://github.com/Aloews/russian-dev-projects/pull/118) against `main`. The former stacked security increment PR #120 was merged into this feature branch; no change was merged to `main`.
 
 ### Delivered R0 scope
 
@@ -25,13 +25,15 @@ The R0 release candidate is consolidated on branch `feature/ush-r0-task-planning
 
 ### Exact-head verification
 
-Candidate `8615a8bc8f93ebd25dde5bcba1cf3b047fe54287` passed the full `universal-service-hub-ci` workflow [run 47200573197](https://github.com/Aloews/russian-dev-projects/actions/runs/47200573197), and `validate-ush-workflow` [run 47200573185](https://github.com/Aloews/russian-dev-projects/actions/runs/47200573185). The full run completed successfully on that exact head and included:
+Candidate `c4f2f8b3dfb82880d5570fdb1c970f35fe9acc46` passed the full `universal-service-hub-ci` workflow [run 47203281288](https://github.com/Aloews/russian-dev-projects/actions/runs/47203281288), and `validate-ush-workflow` [run 47203281410](https://github.com/Aloews/russian-dev-projects/actions/runs/47203281410). Both completed successfully on this exact head. The full run included:
 
 - Rust format, Clippy and tests; Python/Ruff/pytest; migration smoke; workflow/action metadata validation and adversarial completion-evidence tests.
 - Docker build, Compose configuration and local runtime startup; container role/grant checks.
 - PostgreSQL tenant-isolation abuse cases using two distinct LOGIN principals, both directions, forged writes, revocation and a deliberate permissive-policy negative control.
 - API/PostgreSQL lifecycle, task planning, explicit budget approval, attempt/lease crash recovery, artifact persistence and read-after-write.
 - Real local Ollama `qwen2.5-coder:1.5b` planning and worker inference with cloud features disabled; a bounded persisted artifact; API-side exact-byte SHA-256 verification; authenticated Chromium Development Center journey.
+
+The final real-model log explicitly confirms that local Ollama `qwen2.5-coder:1.5b` passed task planning, explicit budget approval, worker execution, SHA-256 artifact read-back and the authenticated Chromium Development Center journey.
 
 These are CI/runtime integration and user-journey results for the stated candidate. They are not evidence of a production deployment.
 
