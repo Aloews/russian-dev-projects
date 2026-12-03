@@ -1206,6 +1206,30 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
                 FROM ush_worker_project_bindings
                 WHERE role_name = session_user::name
             ) = 1
+            AND (
+                SELECT count(*) = 5 AND COALESCE(bool_and(relation.relrowsecurity), false)
+                FROM pg_class relation
+                WHERE relation.oid IN (
+                    'ush_tasks'::regclass,
+                    'ush_task_steps'::regclass,
+                    'ush_task_attempts'::regclass,
+                    'ush_task_artifacts'::regclass,
+                    'ush_worker_project_bindings'::regclass
+                )
+            )
+            AND (
+                SELECT count(*) = 5
+                FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND permissive = 'RESTRICTIVE'
+                  AND policyname IN (
+                      'ush_tasks_worker_project_scope',
+                      'ush_task_steps_worker_project_scope',
+                      'ush_task_attempts_worker_project_scope',
+                      'ush_task_artifacts_worker_project_scope',
+                      'ush_worker_binding_select_self'
+                  )
+            )
             AND NOT EXISTS (
                 SELECT 1
                 FROM pg_class relation
