@@ -177,7 +177,7 @@ jobs:
             universal-service-hub:test
           trap 'docker stop ush-smoke >/dev/null 2>&1 || true' EXIT
           ready=0
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8000/readyz >/dev/null; then
               ready=1
               break
@@ -232,7 +232,6 @@ jobs:
             -H "Content-Type: application/json" \
             -d '{"name":"owner","role":"owner"}')
           owner_token=$(printf '%s' "$owner_response" | jq -r '.token')
-          owner_id=$(printf '%s' "$owner_response" | jq -r '.id')
           echo "::add-mask::$owner_token"
 
           operator_response=$(curl -fsS -X POST http://127.0.0.1:8000/v1/projects/smoke-project/tokens \
@@ -296,7 +295,7 @@ jobs:
             -d '{"name":"rate-limit-proof","role":"viewer"}')
           rate_token=$(printf '%s' "$rate_response" | jq -r '.token')
           echo "::add-mask::$rate_token"
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             curl -fsS -X POST http://127.0.0.1:8000/v1/providers/select \
               -H "Authorization: Bearer $rate_token" -H "Content-Type: application/json" \
               -d '{"capability":"ai.chat"}' >/dev/null
@@ -357,7 +356,7 @@ jobs:
             -e PORT=18001 \
             universal-service-hub:test >/dev/null
           ready=0
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18001/readyz >/dev/null; then ready=1; break; fi
             sleep 2
           done
@@ -635,7 +634,7 @@ jobs:
 
           docker restart ush-r0-smoke >/dev/null
           ready=0
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18001/readyz >/dev/null; then ready=1; break; fi
             sleep 2
           done
