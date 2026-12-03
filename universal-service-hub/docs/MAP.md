@@ -577,3 +577,17 @@ The verification system must reject each of these synthetic agent outputs:
 - **Starimg probe adjustment:** if an explicit `STARIMG_FABLE_MODEL` or `STARIMG_CLAUDE_MODEL` repository variable is configured, the new probe now sends the bounded Anthropic Messages tool-call check directly to that exact model rather than requiring `/v1/models` to be accessible first. HTTP 402 from the actual Messages request remains a hard failure. The probe never logs the API key or raw provider response.
 - **Regression inventory:** 32 completion-evidence tests, 14 test-log parser tests, 16 Qwen workspace/recovery tests and 9 Starimg probe tests (71 total). Latest main/feature CI runs are required to confirm this exact set; earlier passing runs predate some of these changes.
 - **Current limitation:** no trusted receipt service has yet been deployed and independently queried by the Product Factory verifier. Therefore higher verification levels remain blocked by design; no local manifest can promote a candidate beyond `CODE_VERIFIED`.
+
+
+## R0 worker tenant-isolation candidate — 2026-12-03
+
+**State: NOT_VERIFIED — implementation candidate on `fix/ush-worker-tenant-isolation-20261203`, based on parent PR #118.**
+
+- Added migration `0005_worker_tenant_rls.sql`: a non-login `ush_worker_base` capability role, a self-readable `ush_worker_principals` binding keyed by PostgreSQL `SESSION_USER`, and row-level policies for tasks, steps, attempts and artifacts. The worker group is non-superuser and has no `BYPASSRLS`.
+- Removed the legacy worker login's direct table grants. The effective grants are inherited from the base role and still pass through RLS. Worker principals cannot edit their own project binding.
+- API startup validates that the configured worker login is a non-superuser login, is a member of the base role, and is not elevated. Binding creation is atomic with project creation. Existing bindings are never silently moved or reactivated after revocation.
+- Worker claim selection is project-constrained; failure, heartbeat, completion and artifact operations remain fenced by the task, tenant, attempt and lease token. RLS is the database backstop for task and child-row reads/writes.
+- Added PostgreSQL adversarial smoke with two independent worker principals. It covers task enumeration, child-row/artifact reads, forged cross-project writes, revoked-principal visibility and a negative control that deliberately adds a permissive policy and verifies that the foreign task becomes visible.
+- CI now checks the worker login attributes, role membership, absence of direct principal-table mutation grants and RLS activation before the tenant-abuse smoke runs.
+
+**Limitations / release gates:** no live PostgreSQL CI result has yet been confirmed for this candidate; no production DB was changed. The current Compose configuration maps one worker login to one configured project; multi-tenant production provisioning/rotation of a separate login per project remains a required follow-up. Real worker/Qwen runtime, independent review, browser E2E and production deployment remain NOT_VERIFIED. Keep parent PR #118 and this security increment in draft until exact-head CI and runtime evidence pass.
