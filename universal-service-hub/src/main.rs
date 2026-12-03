@@ -316,6 +316,38 @@ async fn register_worker_principal(
                AND rolinherit
                AND rolname <> 'ush_worker_base'
                AND pg_has_role(rolname, 'ush_worker_base', 'MEMBER')
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_auth_members membership
+                   WHERE membership.member = pg_roles.oid
+                     AND membership.roleid <> 'ush_worker_base'::regrole
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_class owned_object
+                   WHERE owned_object.relowner = pg_roles.oid
+                     AND owned_object.relnamespace NOT IN (
+                         'pg_catalog'::regnamespace,
+                         'information_schema'::regnamespace
+                     )
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_namespace owned_schema
+                   WHERE owned_schema.nspowner = pg_roles.oid
+                     AND owned_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_proc owned_function
+                   WHERE owned_function.proowner = pg_roles.oid
+                     AND owned_function.pronamespace <> 'pg_catalog'::regnamespace
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_database owned_database
+                   WHERE owned_database.datdba = pg_roles.oid
+               )
          )"
     )
     .bind(worker_role)
