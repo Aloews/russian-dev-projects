@@ -427,7 +427,7 @@ jobs:
             | jq -e '.status == "planned" and (.plan.steps | length == 2)' >/dev/null
           # Seed child rows in the other tenant so RLS must hide real data.
           other_attempt_id=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
-            psql -qAt -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -Atc "
+            psql -At -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -c "
               WITH attempt AS (
                 INSERT INTO ush_task_attempts (
                   id, task_id, attempt_no, worker_id, lease_token, status, completed_at
@@ -435,16 +435,19 @@ jobs:
                   gen_random_uuid(), '$other_task_id'::uuid, 1, 'other-tenant-worker',
                   gen_random_uuid(), 'failed', NOW()
                 ) RETURNING id
+              ),
+              artifact AS (
+                INSERT INTO ush_task_artifacts (
+                  id, task_id, attempt_id, artifact_path, content_type, content,
+                  sha256, size_bytes
+                )
+                SELECT gen_random_uuid(), '$other_task_id'::uuid, id,
+                       'private/other.md', 'text/markdown', 'other tenant artifact',
+                       repeat('a',64), octet_length('other tenant artifact')
+                FROM attempt
+                RETURNING attempt_id
               )
-              INSERT INTO ush_task_artifacts (
-                id, task_id, attempt_id, artifact_path, content_type, content,
-                sha256, size_bytes
-              )
-              SELECT gen_random_uuid(), '$other_task_id'::uuid, id,
-                     'private/other.md', 'text/markdown', 'other tenant artifact',
-                     repeat('a',64), octet_length('other tenant artifact')
-              FROM attempt
-              RETURNING attempt_id
+              SELECT attempt_id FROM artifact
             ")
           test -n "$other_attempt_id"
           cross_project=$(curl -sS -o /dev/null -w "%{http_code}" \
