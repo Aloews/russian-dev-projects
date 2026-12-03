@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${USH_API_TOKEN:?USH_API_TOKEN is required}"
-: "\${USH_WORKER_DB_PASSWORD:?USH_WORKER_DB_PASSWORD is required}"
+: "${USH_API_TOKEN:?USH_API_TOKEN is required}"
+: "${USH_WORKER_DB_PASSWORD:?USH_WORKER_DB_PASSWORD is required}"
 
-model="\${USH_REAL_MODEL_NAME:-qwen2.5-coder:1.5b}"
+model="${USH_REAL_MODEL_NAME:-qwen2.5-coder:1.5b}"
 ollama_container="ush-real-ollama"
 api_container="ush-r0-real-api"
 worker_container="ush-r0-real-worker"
-api_port="\${USH_REAL_MODEL_API_PORT:-18002}"
-base_url="http://127.0.0.1:\${api_port}"
+api_port="${USH_REAL_MODEL_API_PORT:-18002}"
+base_url="http://127.0.0.1:${api_port}"
 
 cleanup() {
   docker rm -f "$worker_container" "$api_container" "$ollama_container" >/dev/null 2>&1 || true
