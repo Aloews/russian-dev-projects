@@ -95,6 +95,32 @@ SELECT NOT EXISTS (
   \quit 3
 \endif
 
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM ush_worker_project_bindings
+    WHERE role_name = :'worker_role'::name
+      AND project_id <> :'worker_project_id'
+) AS mapping_available \gset
+\if :mapping_available
+\else
+  \echo 'worker_role is already bound to another project; refusing credential rotation'
+  \quit 3
+\endif
+
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM pg_shdepend dependency
+    JOIN pg_roles owned_role ON owned_role.oid = dependency.refobjid
+    WHERE dependency.refclassid = 'pg_authid'::regclass
+      AND dependency.deptype = 'o'
+      AND owned_role.rolname = :'worker_role'
+) AS no_owned_objects \gset
+\if :no_owned_objects
+\else
+  \echo 'worker_role owns database objects; refusing to provision it as a bounded worker'
+  \quit 3
+\endif
+
 SELECT format(
     'CREATE ROLE %I LOGIN INHERIT PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 5',
     :'worker_role',
