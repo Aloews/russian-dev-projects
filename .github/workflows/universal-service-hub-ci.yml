@@ -470,9 +470,9 @@ jobs:
           test "$worker_scope" = "t"
           other_task_update=$(docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
-            psql -qAt -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
-              "UPDATE ush_tasks SET status = 'failed' WHERE id = '$other_task_id' RETURNING id")
-          test -z "$other_task_update"
+            psql -At -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
+              "WITH changed AS (UPDATE ush_tasks SET status = 'failed' WHERE id = '$other_task_id' RETURNING id) SELECT count(*) FROM changed")
+          test "$other_task_update" = "0"
           if docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
             psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
@@ -497,6 +497,15 @@ jobs:
             echo "Worker unexpectedly changed its tenant binding"
             exit 1
           fi
+
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test >/tmp/ush-worker-privileged-role.log 2>&1; then
+            echo "Worker unexpectedly started with the privileged API database login"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-privileged-role.log
 
           docker run -d --rm --name ush-r0-worker-one --network host \
             -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
