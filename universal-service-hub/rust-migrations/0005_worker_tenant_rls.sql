@@ -1,0 +1,112 @@
+-- Tenant-scoped worker identities.
+--
+-- A worker database login is permanently bound to one project. RLS uses
+-- session_user (the authenticated PostgreSQL login), not a mutable GUC or a
+-- request-supplied project_id. The control-plane API remains the table owner
+-- and is trusted; the worker login is not an owner and cannot alter bindings.
+CREATE TABLE IF NOT EXISTS ush_worker_project_bindings (
+    role_name NAME PRIMARY KEY,
+    project_id VARCHAR(80) NOT NULL
+        REFERENCES projects(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_ush_worker_project_binding UNIQUE (role_name, project_id)
+);
+
+REVOKE ALL ON TABLE ush_worker_project_bindings FROM PUBLIC;
+
+ALTER TABLE ush_worker_project_bindings ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY ush_worker_binding_select_self
+    ON ush_worker_project_bindings
+    FOR SELECT
+    TO PUBLIC
+    USING (role_name = session_user::name);
+
+GRANT SELECT ON TABLE ush_worker_project_bindings TO ush_worker;
+
+ALTER TABLE ush_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ush_task_steps ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ush_task_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ush_task_artifacts ENABLE ROW LEVEL SECURITY;
+
+-- A completed worker login can see and mutate only tasks bound to its
+-- immutable session_user identity. No project_id parameter or GUC is trusted.
+CREATE POLICY ush_tasks_worker_project_scope
+    ON ush_tasks
+    FOR ALL
+    TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1
+            FROM ush_worker_project_bindings binding
+            WHERE binding.role_name = session_user::name
+              AND binding.project_id = ush_tasks.project_id
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1
+            FROM ush_worker_project_bindings binding
+            WHERE binding.role_name = session_user::name
+              AND binding.project_id = ush_tasks.project_id
+        )
+    );
+
+-- Child records have no project_id column. Their task_id must resolve to a
+-- task visible to the same worker identity under the parent table's RLS.
+CREATE POLICY ush_task_steps_worker_project_scope
+    ON ush_task_steps
+    FOR ALL
+    TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1
+            FROM ush_tasks parent_task
+            WHERE parent_task.id = ush_task_steps.task_id
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1
+            FROM ush_tasks parent_task
+            WHERE parent_task.id = ush_task_steps.task_id
+        )
+    );
+
+CREATE POLICY ush_task_attempts_worker_project_scope
+    ON ush_task_attempts
+    FOR ALL
+    TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1
+            FROM ush_tasks parent_task
+            WHERE parent_task.id = ush_task_attempts.task_id
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1
+            FROM ush_tasks parent_task
+            WHERE parent_task.id = ush_task_attempts.task_id
+        )
+    );
+
+CREATE POLICY ush_task_artifacts_worker_project_scope
+    ON ush_task_artifacts
+    FOR ALL
+    TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1
+            FROM ush_tasks parent_task
+            WHERE parent_task.id = ush_task_artifacts.task_id
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1
+            FROM ush_tasks parent_task
+            WHERE parent_task.id = ush_task_artifacts.task_id
+        )
+    );
