@@ -97,11 +97,16 @@ def main() -> None:
                     "Local worker did not complete the browser-created task within 120s"
                 )
 
-            artifact_button = task_card.get_by_role(
-                "button", name="Open artifacts/result.md"
-            )
-            artifact_button.wait_for(state="visible", timeout=15_000)
-            artifact_button.click()
+            artifact_buttons = task_card.locator("button").filter(has_text="Open ")
+            if artifact_buttons.count() < 1:
+                raise AssertionError(
+                    "The completed task has no persisted artifact action: "
+                    + task_card.inner_text()
+                )
+            # Use the actual path returned by the worker rather than assuming
+            # that a model followed the preferred artifact path verbatim.
+            artifact_buttons.first.wait_for(state="visible", timeout=15_000)
+            artifact_buttons.first.click()
             page.get_by_text("SHA-256", exact=False).wait_for(timeout=15_000)
             page.wait_for_function(
                 "marker => Array.from(document.querySelectorAll('#tasks pre'))"
