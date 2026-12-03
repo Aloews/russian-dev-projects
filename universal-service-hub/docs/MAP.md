@@ -22,6 +22,17 @@ This candidate now also includes a separate local worker runtime role, PostgreSQ
 
 Still open: real Qwen/Ollama inference against a user-controlled running Hub (a new CI smoke is being added on an ephemeral runner and does not count as a run on the user's own machine); PostgreSQL RLS and tenant-specific worker row policies (the trusted global worker can currently read task payloads across projects); production storage/backup verification; independent artifact review; repository worktree application and real build/test execution; and complete browser E2E. These changes remain IN_PROGRESS / NOT VERIFIED until the exact current SHA passes all CI/runtime gates, real-model compatibility is demonstrated, tenant isolation is addressed and independent review is complete. Do not merge or deploy this candidate on CI fixture evidence alone.
 
+## Worker tenant isolation candidate — 2026-12-03
+
+A security-hardening increment is being developed on branch `fix/ush-worker-tenant-isolation-20261203`, stacked on the R0 task-planning candidate. It is intentionally not merged or deployed.
+
+- Migration `0005_worker_tenant_rls.sql` introduces a non-login `ush_worker_base` role and a `ush_worker_principals` map from a database login (`session_user`) to exactly one project. The mapping is self-readable only; workers have no insert/update/delete privilege on it.
+- RLS is enabled for `ush_tasks`, `ush_task_steps`, `ush_task_attempts` and `ush_task_artifacts`. Policies scope parent tasks by the authenticated database login's mapped project and scope child records through visible parent tasks. The shared legacy `ush_worker` login inherits only the base role's scoped grants and is explicitly `NOBYPASSRLS`.
+- API configuration `USH_WORKER_PROJECT_ID` and `USH_WORKER_DB_ROLE` binds a login when that exact project is created (or when an existing configured project is found on startup). A login already bound to another project is not silently reassigned. The local Compose default is `local-development`; creating another project does not expand that worker's visibility.
+- Worker claim SQL now filters by the database-bound project as defense in depth; failure writes include the project id, while RLS remains authoritative for task, step, attempt and artifact reads/writes. The runtime logs the mapped project id and fails closed (no visible tasks) when no active binding exists.
+- Adversarial SQL coverage uses two separate worker principals and two projects. It checks own-project visibility, cross-project task/step/attempt/artifact invisibility, no cross-project claim, no foreign heartbeat/completion/failure mutation, denied forged attempt/artifact inserts, and a positive control for reading the second worker's own artifact.
+- Exact-head CI, PostgreSQL runtime, and the real-Qwen/Compose lifecycle are still pending. Do not mark this candidate verified until the full CI workflow passes, including the two-principal SQL test and the pinned real-model smoke. A build or migration compile alone is not tenant-isolation acceptance.
+
 ## Product security hierarchy
 
 1. Identity and account recovery.
