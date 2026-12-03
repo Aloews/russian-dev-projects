@@ -77,7 +77,7 @@
         </div>
         <p id="message" aria-live="polite">Connect to a project to read its task ledger.</p>
         <div id="tasks" aria-live="polite"></div>
-        <div class="notice">Budget approval stores an explicit positive USD ceiling. Execution remains disabled in this slice: no worker, external action or spend is started from this screen.</div>
+        <div class="notice">After explicit budget approval, the separate local worker can generate and persist text artifacts. It does not execute shell commands, modify your repository, access external services or spend money.</div>
       </section>
     </div>
   </main>
@@ -143,9 +143,51 @@
         budget.className = "muted";
         budget.style.marginTop = "10px";
         budget.textContent = task.budget.approved_at
-          ? "Approved ceiling: " + task.budget.max_spend_micros + " micro-USD"
+          ? "Approved ceiling: " + task.budget.max_spend_micros + " micro-USD · actual cost: " + task.actual_cost_micros + " micro-USD"
           : "Budget: not approved";
         card.append(budget);
+        if (task.execution_summary) {
+          const resultSummary = document.createElement("p");
+          resultSummary.style.marginTop = "12px";
+          resultSummary.textContent = task.execution_summary;
+          card.append(resultSummary);
+        }
+        if (task.status === "approved") {
+          const queued = document.createElement("p");
+          queued.className = "muted";
+          queued.textContent = "Approved and waiting for the local worker.";
+          card.append(queued);
+        } else if (task.status === "running") {
+          const running = document.createElement("p");
+          running.className = "muted";
+          running.textContent = "Local worker is processing attempt " + task.attempt_count + ".";
+          card.append(running);
+        }
+        if (task.artifacts && task.artifacts.length) {
+          const artifactTitle = document.createElement("p");
+          artifactTitle.className = "muted";
+          artifactTitle.style.marginTop = "12px";
+          artifactTitle.textContent = "Persisted artifacts";
+          card.append(artifactTitle);
+          for (const artifact of task.artifacts) {
+            const open = document.createElement("button");
+            open.className = "secondary";
+            open.type = "button";
+            open.textContent = "Open " + artifact.path;
+            open.addEventListener("click", async () => {
+              try {
+                const item = await api("/v1/projects/" + encodeURIComponent(task.project_id) + "/tasks/" + encodeURIComponent(task.id) + "/artifacts/" + encodeURIComponent(artifact.id));
+                const pre = document.createElement("pre");
+                pre.textContent = item.content;
+                card.append(pre);
+                message.textContent = "Artifact read from PostgreSQL · SHA-256 " + item.sha256;
+              } catch (error) {
+                message.textContent = error.message;
+              }
+            });
+            card.append(open);
+          }
+        }
         if (task.status === "draft") {
           const actions = document.createElement("div");
           actions.className = "task-actions";

@@ -178,3 +178,19 @@ Task planning is optional and local-only. The Compose file contains an Ollama si
     docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
 
 Set USH_LOCAL_MODEL_URL=http://ollama:11434 and USH_LOCAL_MODEL_NAME to the exact installed model ID in .env.local, then restart the Hub container. The Ollama host port is bound only to 127.0.0.1. No cloud model fallback is configured.
+
+## R0 local worker and persisted artifacts
+
+After creating a task, generate its plan and explicitly approve a positive USD ceiling. The separate `worker` Compose service then claims approved tasks using PostgreSQL leases. It makes local-only model calls and persists bounded text artifacts plus SHA-256 metadata. The Development Center displays attempts and offers artifact read-back.
+
+To enable inference, start the optional local Ollama sidecar and install a model explicitly:
+
+    docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
+    docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
+
+Set `USH_LOCAL_MODEL_URL=http://ollama:11434` and `USH_LOCAL_MODEL_NAME` to that exact installed model ID in `.env.local`; restart the Hub and worker. Cloud features are disabled on the Ollama sidecar. The worker joins only the internal Compose network shared with PostgreSQL and Ollama; it has no public egress, no root API token, a read-only filesystem and dropped Linux capabilities. The worker remains idle when no local model is configured.
+
+The R0 worker does not execute shell commands or modify a project repository. It generates textual deliverables (including source-code drafts) with bounded output size and path checks; result records are persisted to PostgreSQL with SHA-256. Expired leases are abandoned and may be reclaimed by another worker; retries are bounded to three attempts. The worker uses a separate `ush_worker` database login, not the API database owner and not the root API token. `scripts/dev-up.sh` creates a random `USH_WORKER_DB_PASSWORD` in `.env.local` (mode 0600); Compose provisions the role from `scripts/provision-worker-role.sql`. Its grants are limited to SELECT on task records/steps/attempts, narrowly scoped UPDATE columns on task/step/attempt state, and INSERT on attempts/artifacts; it has no DELETE or provider/audit table access.
+
+The queue worker is currently a trusted global control-plane component and can read task payloads from every project. PostgreSQL RLS and tenant-specific worker row policies are not yet implemented. Therefore this role-level restriction is not full tenant isolation, and production use remains blocked until RLS, row-level adversarial tests and independent review are complete. Repository worktree application and execution of build/test commands remain a separate sandbox phase.
+

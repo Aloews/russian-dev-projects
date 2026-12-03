@@ -12,7 +12,32 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    networks:
+      - ush-internal
     restart: unless-stopped
+
+  worker-role-init:
+    image: postgres:17-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: ush
+      PGDATABASE: ush
+      PGPASSWORD: ${USH_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}
+      USH_WORKER_DB_PASSWORD: ${USH_WORKER_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}
+    volumes:
+      - ./scripts/provision-worker-role.sql:/provision-worker-role.sql:ro
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        until pg_isready -h postgres -U ush -d ush; do sleep 1; done
+        psql -v ON_ERROR_STOP=1 -v worker_password="$USH_WORKER_DB_PASSWORD" -f /provision-worker-role.sql
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ush-internal
+    restart: "no"
 
   hub:
     image: universal-service-hub:local
@@ -33,8 +58,41 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      worker-role-init:
+        condition: service_completed_successfully
+    networks:
+      - default
+      - ush-internal
     ports:
       - "127.0.0.1:${PORT:-8000}:8000"
+    restart: unless-stopped
+
+  worker:
+    image: universal-service-hub:local
+    environment:
+      USH_ENVIRONMENT: development
+      USH_SECRET_BACKEND: env
+      USH_WORKER_DATABASE_URL: postgres://ush_worker:${USH_WORKER_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}@postgres:5432/ush
+      USH_LOCAL_MODEL_URL: ${USH_LOCAL_MODEL_URL:-http://ollama:11434}
+      USH_LOCAL_MODEL_NAME: ${USH_LOCAL_MODEL_NAME:-}
+      USH_WORKER_LEASE_SECONDS: ${USH_WORKER_LEASE_SECONDS:-180}
+      USH_RUNTIME_ROLE: worker
+      RUST_LOG: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      worker-role-init:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    networks:
+      - ush-internal
     restart: unless-stopped
 
   ollama:
@@ -47,8 +105,17 @@ services:
       - ush-ollama-data:/root/.ollama
     ports:
       - "127.0.0.1:11434:11434"
+    networks:
+      - default
+      - ush-internal
     restart: unless-stopped
 
 volumes:
   ush-postgres-data:
   ush-ollama-data:
+
+networks:
+  default:
+  ush-internal:
+    internal: true
+

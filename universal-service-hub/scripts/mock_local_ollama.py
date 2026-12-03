@@ -4,6 +4,8 @@ http_server = __import__(
     "http.server",
     fromlist=["BaseHTTPRequestHandler", "ThreadingHTTPServer"],
 )
+time_module = __import__("time")
+WORKER_ATTEMPT_ONE_SEEN = False
 
 PLAN_CONTENT = (
     '{"summary":"A bounded plan used to verify model-adapter and PostgreSQL persistence contracts.",'
@@ -20,15 +22,30 @@ PLAN_CONTENT = (
     ']}'
 )
 
+EXECUTION_CONTENT = (
+    '{"summary":"R0 worker completed a bounded generation task.",'
+    '"step_results":['
+    '{"id":"inspect","result":"Inspected the persisted task and plan."},'
+    '{"id":"verify","result":"Generated the requested text artifact and checked its bounded structure."}'
+    '],'
+    '"artifacts":[{"path":"artifacts/result.md","content_type":"text/markdown",'
+    '"content":"# R0 worker result\\n\\nR0 worker completed and persisted this artifact."}]}'
+)
+
 
 class Handler(http_server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/healthz":
-            self.send_error(404)
+        if self.path == "/healthz":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
             return
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"ok")
+        if self.path == "/worker-attempt-one" and WORKER_ATTEMPT_ONE_SEEN:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"seen")
+            return
+        self.send_error(404)
 
     def do_POST(self):
         if self.path != "/api/chat":
@@ -39,7 +56,15 @@ class Handler(http_server.BaseHTTPRequestHandler):
         if length <= 0 or b'"model"' not in request_body or b'"messages"' not in request_body:
             self.send_error(400)
             return
-        escaped = PLAN_CONTENT.replace("\\", "\\\\").replace('"', '\\"')
+        if b"USH_R0_EXECUTION" in request_body:
+            if b"attempt_no=1" in request_body:
+                global WORKER_ATTEMPT_ONE_SEEN
+                WORKER_ATTEMPT_ONE_SEEN = True
+                time_module.sleep(15)
+            response_content = EXECUTION_CONTENT
+        else:
+            response_content = PLAN_CONTENT
+        escaped = response_content.replace("\\", "\\\\").replace('"', '\\"')
         body = ('{"message":{"content":"' + escaped + '"}}').encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

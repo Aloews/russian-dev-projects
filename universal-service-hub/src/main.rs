@@ -1172,6 +1172,27 @@ async fn list_audit(State(state): State<AppState>, headers: HeaderMap, Query(que
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     let _ = rustls::crypto::ring::default_provider().install_default();
+    if env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let database_url = env::var("USH_DATABASE_URL")
+            .or_else(|_| env::var("USH_WORKER_DATABASE_URL"))?;
+        let db = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect(&database_url)
+            .await?;
+        let schema_ready: bool = sqlx::query_scalar(
+            "SELECT to_regclass('public.ush_tasks') IS NOT NULL
+                AND to_regclass('public.ush_task_steps') IS NOT NULL
+                AND to_regclass('public.ush_task_attempts') IS NOT NULL
+                AND to_regclass('public.ush_task_artifacts') IS NOT NULL"
+        )
+        .fetch_one(&db)
+        .await?;
+        if !schema_ready {
+            anyhow::bail!("Universal Service Hub task schema is not ready");
+        }
+        return Ok(());
+    }
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let environment = env::var("USH_ENVIRONMENT").unwrap_or_else(|_| "development".into());
     let secret_backend = env::var("USH_SECRET_BACKEND").unwrap_or_else(|_| if environment == "production" { "infisical".into() } else { "env".into() });
@@ -1181,10 +1202,34 @@ async fn main() -> anyhow::Result<()> {
     if !["env", "infisical"].contains(&secret_backend.as_str()) {
         anyhow::bail!("unsupported USH_SECRET_BACKEND");
     }
+    let runtime_role = env::var("USH_RUNTIME_ROLE").unwrap_or_else(|_| "api".into());
+    match runtime_role.as_str() {
+        "worker" => {
+            let worker_database_url = env::var("USH_WORKER_DATABASE_URL")?;
+            if !worker_database_url.starts_with("postgres://")
+                && !worker_database_url.starts_with("postgresql://")
+            {
+                anyhow::bail!("USH_WORKER_DATABASE_URL must use PostgreSQL");
+            }
+            let worker_db = PgPoolOptions::new()
+                .max_connections(5)
+                .acquire_timeout(Duration::from_secs(10))
+                .connect(&worker_database_url)
+                .await?;
+            tasks::run_worker(worker_db).await?;
+            return Ok(());
+        }
+        "api" => {}
+        _ => anyhow::bail!("USH_RUNTIME_ROLE must be api or worker"),
+    }
+
     let database_url = env::var("USH_DATABASE_URL").or_else(|_| env::var("DATABASE_URL"))?;
     if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
         anyhow::bail!("USH_DATABASE_URL must use PostgreSQL");
     }
+    let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&database_url).await?;
+    sqlx::migrate!("./rust-migrations").run(&db).await?;
+
     let admin_token = env::var("USH_API_TOKEN")?;
     if admin_token.len() < 32 { anyhow::bail!("USH_API_TOKEN must contain at least 32 characters"); }
     let rate_limit_per_minute = match env::var("USH_RATE_LIMIT_PER_MINUTE") {
@@ -1194,8 +1239,6 @@ async fn main() -> anyhow::Result<()> {
     if !(1..=10_000).contains(&rate_limit_per_minute) {
         anyhow::bail!("USH_RATE_LIMIT_PER_MINUTE must be between 1 and 10000");
     }
-    let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&database_url).await?;
-    sqlx::migrate!("./rust-migrations").run(&db).await?;
     prune_rate_limit_rows(&db).await?;
     let cleanup_db = db.clone();
     tokio::spawn(async move {
