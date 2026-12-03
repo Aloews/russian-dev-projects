@@ -164,8 +164,7 @@ jobs:
             -e PGPASSWORD=ush-test-password \
             -v "$PWD/scripts/provision-worker-role.sql:/provision-worker-role.sql:ro" \
             postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
-              -v ON_ERROR_STOP=1 -v worker_password="$USH_WORKER_DB_PASSWORD" \
-              -f /provision-worker-role.sql
+              -v ON_ERROR_STOP=1 -f /provision-worker-role.sql
           docker run -d --rm --name ush-smoke --network host \
             -e USH_API_TOKEN="$USH_API_TOKEN" \
             -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
@@ -184,20 +183,28 @@ jobs:
             docker logs ush-smoke
             exit 1
           fi
-          worker_grants=$(PGPASSWORD="$USH_WORKER_DB_PASSWORD" docker run --rm --network host \
-            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
-            psql -h 127.0.0.1 -U ush_worker -d ush_test -Atc "
+          worker_grants=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -Atc "
               SELECT
-                has_table_privilege('ush_worker','ush_tasks','SELECT')
+                NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'ush_worker')
+                AND has_table_privilege('ush_worker','ush_tasks','SELECT')
                 AND has_column_privilege('ush_worker','ush_tasks','lease_token','UPDATE')
                 AND NOT has_column_privilege('ush_worker','ush_tasks','title','UPDATE')
                 AND has_table_privilege('ush_worker','ush_task_steps','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','INSERT')
                 AND has_table_privilege('ush_worker','ush_task_artifacts','INSERT')
+                AND has_table_privilege('ush_worker','ush_worker_project_bindings','SELECT')
+                AND NOT has_table_privilege('ush_worker','ush_worker_project_bindings','INSERT')
                 AND NOT has_table_privilege('ush_worker','providers','SELECT')
                 AND NOT has_table_privilege('ush_worker','audit_events','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_task_artifacts','DELETE')
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_tasks'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_steps'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_attempts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_artifacts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_worker_project_bindings'::regclass)
             ")
           test "$worker_grants" = "t"
           curl -fsS http://127.0.0.1:8000/healthz >/dev/null
