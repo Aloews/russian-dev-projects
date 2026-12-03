@@ -530,11 +530,74 @@ jobs:
             -e USH_RUNTIME_ROLE=worker \
             universal-service-hub:test --healthcheck >/dev/null
 
+          # Refuse SECURITY DEFINER functions in any user schema, not only public.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE SCHEMA ush_worker_probe; GRANT USAGE ON SCHEMA ush_worker_probe TO PUBLIC; CREATE FUNCTION ush_worker_probe.definer_probe() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT TRUE'; GRANT EXECUTE ON FUNCTION ush_worker_probe.definer_probe() TO PUBLIC"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-nonpublic-definer-check.log 2>&1; then
+            echo "Worker unexpectedly started while a non-public SECURITY DEFINER function was executable"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-nonpublic-definer-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP SCHEMA ush_worker_probe CASCADE"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+
+          # A worker login must not inherit an extra role or elevated DB attribute.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE ROLE ush_worker_unexpected NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ush_worker_unexpected TO ush_worker_r0"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-extra-role-check.log 2>&1; then
+            echo "Worker unexpectedly started with an additional inherited role"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-extra-role-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "REVOKE ush_worker_unexpected FROM ush_worker_r0; DROP ROLE ush_worker_unexpected; ALTER ROLE ush_worker_r0 CREATEDB"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-createdb-check.log 2>&1; then
+            echo "Worker unexpectedly started with CREATEDB"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-createdb-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "ALTER ROLE ush_worker_r0 NOCREATEDB"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+
           # Prove direct SQL is tenant-bound, including child task rows.
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 psql -h 127.0.0.1 -U ush -d ush_test -x -c "SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolbypassrls, pg_has_role('ush_worker_r0','ush_worker','MEMBER') AS worker_group_member, has_table_privilege('ush_worker_r0','ush_tasks','SELECT') AS can_read_tasks, has_table_privilege('ush_worker_r0','ush_worker_project_bindings','SELECT') AS can_read_binding, has_schema_privilege('ush_worker_r0','public','USAGE') AS can_use_schema FROM pg_roles WHERE rolname IN ('ush_worker','ush_worker_r0');"
           worker_scope=$(docker run --rm --network host -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc "SELECT session_user = 'ush_worker_r0' AND (SELECT count(*) FROM ush_tasks) = 1 AND (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_task_steps) = 2 AND (SELECT count(*) FROM ush_task_steps WHERE task_id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_task_attempts) = 0 AND (SELECT count(*) FROM ush_task_attempts WHERE task_id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND (SELECT project_id FROM ush_worker_project_bindings) = 'r0-smoke-project'" 2>&1) || { echo "Worker RLS query failed: $worker_scope"; exit 1; }
           echo "Worker RLS scope result: $worker_scope"
           test "$worker_scope" = "t"
+          # A later permissive SELECT policy must not bypass the restrictive tenant policy.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE POLICY ush_tasks_permissive_negative_control ON ush_tasks AS PERMISSIVE FOR SELECT TO ush_worker USING (TRUE)"
+          foreign_rows=$(docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
+              "SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id'")
+          test "$foreign_rows" = "0"
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP POLICY ush_tasks_permissive_negative_control ON ush_tasks"
           other_task_update=$(docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
             psql -At -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
