@@ -82,7 +82,7 @@ A CI-only deterministic HTTP fixture verifies the adapter contract, API authoriz
  
 ### Optional local Ollama sidecar
 
-The Compose file includes an Ollama service behind the local-model profile. It is not started by default, cloud features are disabled with OLLAMA_NO_CLOUD=1, and no model is downloaded automatically. Start it alongside the Hub with:
+The Compose file includes Ollama 0.40.19 behind the local-model profile. It is not started by default, cloud features are disabled with OLLAMA_NO_CLOUD=1, and no model is downloaded automatically. Start it alongside the Hub with:
 
     docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
 
