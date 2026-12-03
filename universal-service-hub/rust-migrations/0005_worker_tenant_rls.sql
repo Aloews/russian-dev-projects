@@ -12,7 +12,7 @@
 ALTER ROLE ush_worker_base
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
-DO $
+DO $guard$
 BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_auth_members
@@ -35,7 +35,7 @@ BEGIN
         RAISE EXCEPTION 'ush_worker_base must remain a non-login least-privilege role';
     END IF;
 END
-$;
+$guard$;
 
 GRANT USAGE ON SCHEMA public TO ush_worker_base;
 
