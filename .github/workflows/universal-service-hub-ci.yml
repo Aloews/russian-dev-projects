@@ -373,6 +373,10 @@ jobs:
           }
 
           task_body='{"title":"Verify task plan persistence","description":"Create a bounded project task, obtain a structured plan from the local planning adapter, and verify PostgreSQL read-after-write.","acceptance_criteria":["The task is stored under the selected project.","The plan steps are stored and readable after the planning request."],"idempotency_key":"r0-task-plan-001"}'
+          root_task_status=$(curl -sS -o /dev/null -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $USH_API_TOKEN" -H "Content-Type: application/json" \
+            http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
+          test "$root_task_status" = "403"
           task=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
           task_id=$(printf '%s' "$task" | jq -r '.id')
           test "$(printf '%s' "$task" | jq -r '.status')" = "draft"
