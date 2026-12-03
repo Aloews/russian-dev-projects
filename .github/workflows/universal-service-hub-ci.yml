@@ -477,6 +477,19 @@ jobs:
                 AND (SELECT count(*) FROM ush_worker_project_bindings) = 1
                 AND (SELECT project_id FROM ush_worker_project_bindings) = 'r0-smoke-project'
             ")
+          if [ "$worker_scope" != "t" ]; then
+            echo "Worker scope assertion failed for session_user=ush_worker_r0"
+            docker run --rm --network host -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \\
+              psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -x -c "
+                SELECT session_user, current_user,
+                  (SELECT count(*) FROM ush_worker_project_bindings) AS visible_bindings,
+                  (SELECT count(*) FROM ush_tasks) AS visible_tasks,
+                  (SELECT count(*) FROM ush_task_steps) AS visible_steps,
+                  (SELECT count(*) FROM ush_task_attempts) AS visible_attempts;
+                SELECT role_name, project_id FROM ush_worker_project_bindings;
+                SELECT id, project_id, status FROM ush_tasks;
+              "
+          fi
           test "$worker_scope" = "t"
           other_task_update=$(docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
