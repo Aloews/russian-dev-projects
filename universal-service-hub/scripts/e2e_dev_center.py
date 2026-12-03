@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 
@@ -49,12 +50,12 @@ def main() -> None:
 
             page.locator("#title").fill(task_title)
             page.locator("#description").fill(
-                "Create a concise Markdown note and save it at artifacts/result.md. "
+                "Create a concise Markdown note and save it as one safe Markdown artifact under artifacts/. "
                 f"Include this exact verification marker on its own line: {artifact_marker}. "
                 "Do not omit, alter or split the marker."
             )
             page.locator("#criteria").fill(
-                f"The Markdown artifact at artifacts/result.md contains the exact marker {artifact_marker}\n"
+                f"A Markdown artifact under artifacts/ contains the exact marker {artifact_marker}\n"
                 "The artifact can be read back through the authenticated API"
             )
             page.get_by_role(
@@ -97,29 +98,33 @@ def main() -> None:
                     "Local worker did not complete the browser-created task within 120s"
                 )
 
-            artifact_buttons = task_card.locator("button").filter(has_text="Open ")
+            artifact_buttons = task_card.get_by_role(
+                "button", name=re.compile(r"^Open artifacts/")
+            )
             if artifact_buttons.count() < 1:
                 raise AssertionError(
-                    "The completed task has no persisted artifact action: "
+                    "The completed task has no persisted artifact under artifacts/: "
                     + task_card.inner_text()
                 )
-            # Use the actual path returned by the worker rather than assuming
-            # that a model followed the preferred artifact path verbatim.
-            artifact_buttons.first.wait_for(state="visible", timeout=15_000)
-            artifact_buttons.first.click()
+            # Use the path returned by the worker, then inspect only the newly
+            # appended artifact preview. The earlier plan preview includes the
+            # requested marker and must never satisfy the artifact assertion.
+            artifact_button = artifact_buttons.first
+            artifact_path = artifact_button.inner_text().removeprefix("Open ")
+            if not artifact_path.startswith("artifacts/"):
+                raise AssertionError(
+                    f"Worker returned an artifact outside artifacts/: {artifact_path!r}"
+                )
+            artifact_pre_count = task_card.locator("pre").count()
+            artifact_button.click()
+            artifact_pre = task_card.locator("pre").nth(artifact_pre_count)
+            artifact_pre.wait_for(state="visible", timeout=15_000)
             page.get_by_text("SHA-256", exact=False).wait_for(timeout=15_000)
-            page.wait_for_function(
-                "marker => Array.from(document.querySelectorAll('#tasks pre'))"
-                ".some(node => node.textContent.includes(marker))",
-                arg=artifact_marker,
-                timeout=15_000,
-            )
-            artifact_text = "\n".join(
-                page.locator("#tasks pre").all_inner_texts()
-            )
+            artifact_text = artifact_pre.inner_text()
             if artifact_marker not in artifact_text:
                 raise AssertionError(
-                    "The persisted artifact did not contain the exact task marker"
+                    "The actual PostgreSQL artifact content did not contain the "
+                    f"task-specific marker; artifact path={artifact_path!r}"
                 )
 
             print(
