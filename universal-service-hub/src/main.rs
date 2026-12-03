@@ -1201,6 +1201,15 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
             )
             AND current_user = session_user
             AND pg_has_role(session_user, 'ush_worker', 'MEMBER')
+            AND NOT has_schema_privilege(session_user, 'public', 'CREATE')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_proc routine
+                JOIN pg_namespace namespace ON namespace.oid = routine.pronamespace
+                WHERE namespace.nspname = 'public'
+                  AND routine.prosecdef
+                  AND has_function_privilege(session_user, routine.oid, 'EXECUTE')
+            )
             AND (
                 SELECT count(*)
                 FROM ush_worker_project_bindings
