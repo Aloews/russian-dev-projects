@@ -12,6 +12,31 @@
 ALTER ROLE ush_worker_base
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
+DO $
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_auth_members
+        WHERE member = 'ush_worker_base'::regrole
+    ) THEN
+        RAISE EXCEPTION 'ush_worker_base must not inherit any other PostgreSQL role';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class WHERE relowner = 'ush_worker_base'::regrole)
+       OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner = 'ush_worker_base'::regrole)
+       OR EXISTS (SELECT 1 FROM pg_proc WHERE proowner = 'ush_worker_base'::regrole)
+       OR EXISTS (SELECT 1 FROM pg_database WHERE datdba = 'ush_worker_base'::regrole) THEN
+        RAISE EXCEPTION 'ush_worker_base must not own database objects';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_roles
+        WHERE oid = 'ush_worker_base'::regrole
+          AND (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole
+               OR rolreplication OR rolbypassrls)
+    ) THEN
+        RAISE EXCEPTION 'ush_worker_base must remain a non-login least-privilege role';
+    END IF;
+END
+$;
+
 GRANT USAGE ON SCHEMA public TO ush_worker_base;
 
 CREATE TABLE IF NOT EXISTS ush_worker_principals (
