@@ -16,7 +16,7 @@ REVOKE ALL ON TABLE ush_worker_project_bindings FROM PUBLIC;
 
 -- Convert the former shared worker login into a non-login privilege group.
 -- Any inherited admin role or object ownership would defeat this boundary.
-DO $
+DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker') THEN
         EXECUTE 'CREATE ROLE ush_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS';
@@ -44,7 +44,7 @@ BEGIN
         RAISE EXCEPTION 'ush_worker owns database objects; refusing tenant RLS rollout';
     END IF;
 END
-$;
+$$;
 
 ALTER TABLE ush_worker_project_bindings ENABLE ROW LEVEL SECURITY;
 
