@@ -342,7 +342,7 @@ jobs:
             kill "$model_pid" >/dev/null 2>&1 || true
           }
           trap cleanup_r0 EXIT
-          for attempt in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:11434/healthz >/dev/null; then break; fi
             sleep 1
           done
@@ -582,7 +582,7 @@ jobs:
             -e USH_RUNTIME_ROLE=worker \
             universal-service-hub:test >/dev/null
           running=0
-          for attempt in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             task_state=$(curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
             task_status=$(printf '%s' "$task_state" | jq -r '.status')
             fixture_seen=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:11434/worker-attempt-one)
@@ -602,7 +602,7 @@ jobs:
             universal-service-hub:test >/dev/null
 
           succeeded=0
-          for attempt in $(seq 1 40); do
+          for _ in $(seq 1 40); do
             task_state=$(curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
             task_status=$(printf '%s' "$task_state" | jq -r '.status')
             if [ "$task_status" = "succeeded" ]; then succeeded=1; break; fi
