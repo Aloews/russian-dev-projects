@@ -1255,6 +1255,9 @@ async fn main() -> anyhow::Result<()> {
         if !schema_ready {
             anyhow::bail!("Universal Service Hub task schema is not ready");
         }
+        if env::var("USH_RUNTIME_ROLE").as_deref() == Ok("worker") {
+            verify_worker_database_identity(&db).await?;
+        }
         return Ok(());
     }
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
