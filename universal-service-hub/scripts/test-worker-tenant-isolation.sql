@@ -1,13 +1,19 @@
 -- Seed an independent tenant and a private task/artifact as the database owner.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker_other') THEN
-        CREATE ROLE ush_worker_other
-            NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-    END IF;
-END
-$$;
+SELECT format(
+    'CREATE ROLE ush_worker_other NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS'
+)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker_other')
+\gexec
+
 GRANT ush_worker_base TO ush_worker_other;
+
+INSERT INTO public.projects (
+    id, name, allowed_capabilities, allowed_provider_ids, created_at, updated_at
+) VALUES (
+    'r0-other-project', 'R0 isolated worker B fixture',
+    '[]'::jsonb, '[]'::jsonb, NOW(), NOW()
+)
+ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.ush_worker_principals (principal_role, project_id, active)
 VALUES ('ush_worker_other', 'r0-other-project', TRUE)
@@ -106,6 +112,17 @@ BEGIN
              AND active
        ) THEN
         RAISE EXCEPTION 'worker A must see only its own project binding';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.prosecdef
+          AND has_function_privilege(SESSION_USER, p.oid, 'EXECUTE')
+    ) THEN
+        RAISE EXCEPTION 'worker A can execute a public SECURITY DEFINER function';
     END IF;
 
     SELECT count(*) INTO visible_count
@@ -247,4 +264,45 @@ BEGIN
 END
 $$;
 
+
+-- Negative control: deliberately add a permissive SELECT policy. The worker A
+-- assertion must now observe B's seeded task, proving the test detects a
+-- cross-tenant policy regression. Then restore the original policy and prove
+-- the foreign task becomes invisible again. This runs only in the disposable
+-- CI database.
+CREATE POLICY ush_worker_tasks_negative_control
+    ON public.ush_tasks
+    FOR SELECT
+    TO ush_worker_base
+    USING (TRUE);
+
+SET SESSION AUTHORIZATION ush_worker;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.ush_tasks
+        WHERE id = '00000000-0000-0000-0000-0000000000b1'
+          AND project_id = 'r0-other-project'
+    ) THEN
+        RAISE EXCEPTION 'negative control failed: permissive policy was not detected';
+    END IF;
+END
+$$;
+
+RESET SESSION AUTHORIZATION;
+DROP POLICY ush_worker_tasks_negative_control ON public.ush_tasks;
+
+SET SESSION AUTHORIZATION ush_worker;
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM public.ush_tasks
+        WHERE id = '00000000-0000-0000-0000-0000000000b1'
+    ) THEN
+        RAISE EXCEPTION 'worker A still sees project B task after policy restoration';
+    END IF;
+END
+$$;
+
+RESET SESSION AUTHORIZATION;
 RESET SESSION AUTHORIZATION;
