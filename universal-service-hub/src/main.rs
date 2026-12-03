@@ -1268,7 +1268,7 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if env::args().nth(1).as_deref() == Some("--healthcheck") {
         let database_url = env::var("USH_DATABASE_URL")
             .or_else(|_| env::var("USH_WORKER_DATABASE_URL"))?;
