@@ -23,7 +23,6 @@ services:
       PGUSER: ush
       PGDATABASE: ush
       PGPASSWORD: ${USH_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}
-      USH_WORKER_DB_PASSWORD: ${USH_WORKER_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}
     volumes:
       - ./scripts/provision-worker-role.sql:/provision-worker-role.sql:ro
     command:
@@ -31,7 +30,7 @@ services:
       - -ec
       - |
         until pg_isready -h postgres -U ush -d ush; do sleep 1; done
-        psql -v ON_ERROR_STOP=1 -v worker_password="$USH_WORKER_DB_PASSWORD" -f /provision-worker-role.sql
+        psql -v ON_ERROR_STOP=1 -f /provision-worker-role.sql
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,12 +66,38 @@ services:
       - "127.0.0.1:${PORT:-8000}:8000"
     restart: unless-stopped
 
+  worker-tenant-init:
+    image: postgres:17-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: ush
+      PGDATABASE: ush
+      PGPASSWORD: ${USH_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}
+      USH_WORKER_DB_PASSWORD: ${USH_WORKER_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}
+      USH_WORKER_ROLE: ${USH_WORKER_ROLE:?Run ./scripts/dev-up.sh to generate local credentials}
+      USH_WORKER_PROJECT_ID: ${USH_WORKER_PROJECT_ID:?Run ./scripts/dev-up.sh to generate local credentials}
+    volumes:
+      - ./scripts/provision-worker-tenant-role.sql:/provision-worker-tenant-role.sql:ro
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        until pg_isready -h postgres -U ush -d ush; do sleep 1; done
+        printf '%s\\n' "INSERT INTO projects (id, name, allowed_capabilities, allowed_provider_ids) VALUES (:'worker_project_id', 'Local worker project', '[]'::jsonb, '[]'::jsonb) ON CONFLICT (id) DO NOTHING" | psql -v ON_ERROR_STOP=1 -v worker_project_id="$USH_WORKER_PROJECT_ID"
+        psql -v ON_ERROR_STOP=1 -v worker_password="$USH_WORKER_DB_PASSWORD" -v worker_role="$USH_WORKER_ROLE" -v worker_project_id="$USH_WORKER_PROJECT_ID" -f /provision-worker-tenant-role.sql
+    depends_on:
+      hub:
+        condition: service_healthy
+    networks:
+      - ush-internal
+    restart: "no"
+
   worker:
     image: universal-service-hub:local
     environment:
       USH_ENVIRONMENT: development
       USH_SECRET_BACKEND: env
-      USH_WORKER_DATABASE_URL: postgres://ush_worker:${USH_WORKER_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}@postgres:5432/ush
+      USH_WORKER_DATABASE_URL: postgres://${USH_WORKER_ROLE:?Run ./scripts/dev-up.sh to generate local credentials}:${USH_WORKER_DB_PASSWORD:?Run ./scripts/dev-up.sh to generate local credentials}@postgres:5432/ush
       USH_LOCAL_MODEL_URL: ${USH_LOCAL_MODEL_URL:-http://ollama:11434}
       USH_LOCAL_MODEL_NAME: ${USH_LOCAL_MODEL_NAME:-}
       USH_WORKER_LEASE_SECONDS: ${USH_WORKER_LEASE_SECONDS:-180}
@@ -81,7 +106,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      worker-role-init:
+      worker-tenant-init:
         condition: service_completed_successfully
     read_only: true
     cap_drop:
