@@ -483,6 +483,10 @@ jobs:
             psql -h 127.0.0.1 -U ush -d ush_test -Atc \
               "SELECT has_function_privilege('ush_worker_r0', 'public.ush_worker_definer_probe()', 'EXECUTE')")
           test "$definer_execute" = "f"
+          # Prove runtime defense in depth by temporarily simulating an unsafe PUBLIC grant.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "GRANT EXECUTE ON FUNCTION public.ush_worker_definer_probe() TO PUBLIC"
           if docker run --rm --network host \
             -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
             -e USH_RUNTIME_ROLE=worker \
