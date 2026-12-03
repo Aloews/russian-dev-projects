@@ -1210,6 +1210,23 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
                   AND routine.prosecdef
                   AND has_function_privilege(session_user, routine.oid, 'EXECUTE')
             )
+            -- Trigger functions execute implicitly during DML and do not need
+            -- an EXECUTE grant. Refuse SECURITY DEFINER triggers on every
+            -- table the worker can read or mutate.
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_trigger trigger_row
+                JOIN pg_proc routine ON routine.oid = trigger_row.tgfoid
+                WHERE NOT trigger_row.tgisinternal
+                  AND routine.prosecdef
+                  AND trigger_row.tgrelid IN (
+                      'ush_tasks'::regclass,
+                      'ush_task_steps'::regclass,
+                      'ush_task_attempts'::regclass,
+                      'ush_task_artifacts'::regclass,
+                      'ush_worker_project_bindings'::regclass
+                  )
+            )
             AND (
                 SELECT count(*)
                 FROM ush_worker_project_bindings
