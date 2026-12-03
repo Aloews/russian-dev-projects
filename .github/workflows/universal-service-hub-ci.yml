@@ -325,6 +325,7 @@ jobs:
           conflict=$(curl_owner -sS -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$changed_body")
           test "$conflict" = "409"
 
+
           curl_owner -fsS -X POST "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/plan" -d '{}' \
             | jq -e '.status == "planned" and .plan.model == "ush-ci-fixture" and (.plan.steps | length == 2)' >/dev/null
           curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id" \
