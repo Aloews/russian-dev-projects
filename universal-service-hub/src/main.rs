@@ -1217,6 +1217,17 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
             )
             AND NOT EXISTS (
                 SELECT 1
+                FROM pg_roles worker_owner
+                WHERE worker_owner.rolname IN (session_user, 'ush_worker')
+                  AND (
+                      EXISTS (SELECT 1 FROM pg_class owned_object WHERE owned_object.relowner = worker_owner.oid)
+                      OR EXISTS (SELECT 1 FROM pg_namespace owned_schema WHERE owned_schema.nspowner = worker_owner.oid)
+                      OR EXISTS (SELECT 1 FROM pg_proc owned_function WHERE owned_function.proowner = worker_owner.oid)
+                      OR EXISTS (SELECT 1 FROM pg_database owned_database WHERE owned_database.datdba = worker_owner.oid)
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1
                 FROM pg_namespace accessible_schema
                 WHERE accessible_schema.nspname NOT IN ('pg_catalog', 'information_schema')
                   AND has_schema_privilege(session_user, accessible_schema.oid, 'CREATE')
