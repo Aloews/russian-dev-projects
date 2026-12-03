@@ -457,7 +457,7 @@ jobs:
           other_task_update=$(docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
             psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc \
-              "UPDATE ush_tasks SET title = 'tenant breach' WHERE id = '$other_task_id' RETURNING id")
+              "UPDATE ush_tasks SET status = 'failed' WHERE id = '$other_task_id' RETURNING id")
           test -z "$other_task_update"
           if docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
