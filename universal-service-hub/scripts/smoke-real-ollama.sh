@@ -205,6 +205,7 @@ if ! printf '%s' "$task_state" \
   | jq -e '.status == "succeeded"
       and .actual_cost_micros == 0
       and .attempt_count >= 1
+      and .attempt_count <= 3
       and .execution_summary != null
       and (.artifacts | length >= 1)' >/dev/null; then
   echo "Worker task did not satisfy the succeeded-result contract:"
@@ -227,7 +228,7 @@ if ! printf '%s' "$artifact" | jq -e '.path == "artifacts/README.md" and .conten
   exit 1
 fi
 
-printf '%s' "$artifact" | jq -r '.content' > /tmp/ush-real-artifact.md
+printf '%s' "$artifact" | jq -j '.content' > /tmp/ush-real-artifact.md
 artifact_sha=$(printf '%s' "$artifact" | jq -r '.sha256')
 actual_sha=$(sha256sum /tmp/ush-real-artifact.md | cut -d' ' -f1)
 if [ "$artifact_sha" != "$actual_sha" ]; then
