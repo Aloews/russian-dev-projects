@@ -344,7 +344,7 @@ async fn create_project(State(state): State<AppState>, headers: HeaderMap, Json(
     }
     let worker_binding = configured_worker_binding()
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "worker_binding_configuration_invalid"))?;
-    if let Some((worker_project, worker_role)) =
+    if let Some((_, worker_role)) =
         worker_binding.filter(|(worker_project, _)| worker_project == &body.id)
     {
         register_worker_principal(&mut transaction, &worker_role, &body.id)
