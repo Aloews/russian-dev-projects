@@ -6,5 +6,7 @@
 
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, ush_worker;
 
-ALTER DEFAULT PRIVILEGES FOR ROLE ush IN SCHEMA public
+-- Remove the global default grant: a schema-local REVOKE cannot cancel
+-- a privilege inherited from PostgreSQL's global function default ACL.
+ALTER DEFAULT PRIVILEGES FOR ROLE ush
     REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, ush_worker;
