@@ -93,12 +93,15 @@ compose_up() {
     command=(docker compose --env-file .env.local -f compose.yml up --build -d)
   fi
 
-  if ! "${command[@]}"; then
-    local status=$?
+  local status=0
+  if "${command[@]}"; then
+    return 0
+  else
+    status=$?
     echo "Universal Service Hub Compose startup failed; collecting container diagnostics." >&2
     docker compose --env-file .env.local -f compose.yml ps -a >&2 || true
     docker compose --env-file .env.local -f compose.yml logs --no-color --tail=250 postgres worker-role-init hub worker-tenant-init worker >&2 || true
-    return "${status:-1}"
+    return "$status"
   fi
 }
 
