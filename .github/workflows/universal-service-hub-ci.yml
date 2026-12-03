@@ -417,10 +417,9 @@ jobs:
           other_task_id=$(printf '%s' "$other_task" | jq -r '.id')
           curl_other -fsS -X POST "http://127.0.0.1:18001/v1/projects/r0-other-project/tasks/$other_task_id/plan" -d '{}' \
             | jq -e '.status == "planned" and (.plan.steps | length == 2)' >/dev/null
-          # Seed child rows in the other tenant so the worker test proves the
-          # database hides existing attempts, not merely empty child tables.
-          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
-            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -c "
+          # Seed child rows in the other tenant so RLS must hide real data.
+          other_attempt_id=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -Atc "
               WITH attempt AS (
                 INSERT INTO ush_task_attempts (
                   id, task_id, attempt_no, worker_id, lease_token, status, completed_at
@@ -437,7 +436,9 @@ jobs:
                      'private/other.md', 'text/markdown', 'other tenant artifact',
                      repeat('a',64), octet_length('other tenant artifact')
               FROM attempt
-            " >/dev/null
+              RETURNING attempt_id
+            ")
+          test -n "$other_attempt_id"
           cross_project=$(curl -sS -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $other_token" \
             "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
@@ -471,6 +472,8 @@ jobs:
                 AND (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 0
                 AND (SELECT count(*) FROM ush_task_steps) = 2
                 AND (SELECT count(*) FROM ush_task_steps WHERE task_id = '$other_task_id') = 0
+                AND (SELECT count(*) FROM ush_task_attempts) = 0
+                AND (SELECT count(*) FROM ush_task_attempts WHERE task_id = '$other_task_id') = 0
                 AND (SELECT count(*) FROM ush_worker_project_bindings) = 1
                 AND (SELECT project_id FROM ush_worker_project_bindings) = 'r0-smoke-project'
             ")
@@ -480,6 +483,22 @@ jobs:
             psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc \
               "UPDATE ush_tasks SET status = 'failed' WHERE id = '$other_task_id' RETURNING id")
           test -z "$other_task_update"
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "INSERT INTO ush_task_attempts (id, task_id, attempt_no, worker_id, lease_token, status, completed_at) VALUES (gen_random_uuid(), '$other_task_id'::uuid, 2, 'tenant-breach', gen_random_uuid(), 'failed', NOW())" \
+              >/tmp/ush-worker-attempt-write.log 2>&1; then
+            echo "Worker unexpectedly inserted an attempt for another tenant"
+            exit 1
+          fi
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "INSERT INTO ush_task_artifacts (id, task_id, attempt_id, artifact_path, content_type, content, sha256, size_bytes) VALUES (gen_random_uuid(), '$other_task_id'::uuid, '$other_attempt_id'::uuid, 'private/tenant-breach.md', 'text/markdown', 'tenant breach', repeat('b',64), octet_length('tenant breach'))" \
+              >/tmp/ush-worker-artifact-write.log 2>&1; then
+            echo "Worker unexpectedly inserted an artifact for another tenant"
+            exit 1
+          fi
           if docker run --rm --network host \
             -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
             psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
