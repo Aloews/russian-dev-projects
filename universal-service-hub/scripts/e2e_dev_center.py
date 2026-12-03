@@ -121,7 +121,14 @@ def main() -> None:
             artifact_button.click()
             artifact_pre = task_card.locator("pre").nth(artifact_pre_count)
             artifact_pre.wait_for(state="visible", timeout=15_000)
-            page.get_by_text("SHA-256", exact=False).wait_for(timeout=15_000)
+            artifact_status = page.locator("#message")
+            artifact_status.wait_for(state="visible", timeout=15_000)
+            status_text = artifact_status.inner_text()
+            if "SHA-256" not in status_text or "Artifact read from PostgreSQL" not in status_text:
+                raise AssertionError(
+                    "The Development Center did not confirm PostgreSQL artifact integrity: "
+                    + status_text
+                )
             artifact_text = artifact_pre.inner_text()
             if artifact_marker not in artifact_text:
                 raise AssertionError(
