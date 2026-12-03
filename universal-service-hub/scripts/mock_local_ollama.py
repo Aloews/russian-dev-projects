@@ -1,7 +1,9 @@
 """Deterministic Ollama-compatible HTTP fixture for CI; never used in deployments."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
+http_server = __import__(
+    "http.server",
+    fromlist=["BaseHTTPRequestHandler", "ThreadingHTTPServer"],
+)
 
 PLAN_CONTENT = (
     '{"summary":"A bounded plan used to verify model-adapter and PostgreSQL persistence contracts.",'
@@ -19,7 +21,7 @@ PLAN_CONTENT = (
 )
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(http_server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/healthz":
             self.send_error(404)
@@ -50,4 +52,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 11434), Handler).serve_forever()
+    http_server.ThreadingHTTPServer(("127.0.0.1", 11434), Handler).serve_forever()
