@@ -205,6 +205,33 @@ jobs:
                          AND NOT rolreplication AND rolinherit
                          FROM pg_roles WHERE rolname = 'ush_worker')
                 AND pg_has_role('ush_worker', 'ush_worker_base', 'MEMBER')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_auth_members membership
+                    WHERE membership.member = 'ush_worker'::regrole
+                      AND membership.roleid <> 'ush_worker_base'::regrole
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_class owned_object
+                    WHERE owned_object.relowner = 'ush_worker'::regrole
+                      AND owned_object.relnamespace NOT IN (
+                          'pg_catalog'::regnamespace,
+                          'information_schema'::regnamespace
+                      )
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_namespace owned_schema
+                    WHERE owned_schema.nspowner = 'ush_worker'::regrole
+                      AND owned_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_proc owned_function
+                    WHERE owned_function.proowner = 'ush_worker'::regrole
+                      AND owned_function.pronamespace <> 'pg_catalog'::regnamespace
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_database owned_database
+                    WHERE owned_database.datdba = 'ush_worker'::regrole
+                )
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_tasks'::regclass)
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_steps'::regclass)
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_attempts'::regclass)
