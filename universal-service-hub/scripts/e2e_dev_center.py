@@ -127,7 +127,11 @@ def main() -> None:
             # receipt. Scope the locator by ID: the task's plan preview can
             # contain the literal text "SHA-256" and must not create ambiguity.
             message = page.locator("#message")
-            message.wait_for(state="visible", timeout=15_000)
+            page.wait_for_function(
+                "() => document.querySelector('#message')?.textContent?.trim().startsWith("
+                "'Artifact read from PostgreSQL · SHA-256 ') === true",
+                timeout=15_000,
+            )
             message_text = message.inner_text()
             digest_match = re.search(r"Artifact read from PostgreSQL · SHA-256 ([0-9a-f]{64})", message_text)
             if digest_match is None:
