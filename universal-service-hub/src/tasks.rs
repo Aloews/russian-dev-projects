@@ -1222,6 +1222,7 @@ async fn claim_next_task(
     };
 
     let task_id: Uuid = row.get("id");
+    let project_id: String = row.get("project_id");
     let previous_lease: Option<Uuid> = row.get("lease_token");
     if let Some(previous_lease) = previous_lease {
         sqlx::query(
@@ -1289,9 +1290,10 @@ async fn claim_next_task(
                  lease_expires_at = NULL,
                  next_attempt_at = NULL,
                  updated_at = NOW()
-             WHERE id = $1"
+             WHERE id = $1 AND project_id = $2"
         )
         .bind(task_id)
+        .bind(&project_id)
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
@@ -1319,9 +1321,10 @@ async fn claim_next_task(
                  lease_expires_at = NULL,
                  next_attempt_at = NULL,
                  updated_at = NOW()
-             WHERE id = $1"
+             WHERE id = $1 AND project_id = $2"
         )
         .bind(task_id)
+        .bind(&project_id)
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
@@ -1363,13 +1366,14 @@ async fn claim_next_task(
              lease_expires_at = NOW() + ($4 * INTERVAL '1 second'),
              next_attempt_at = NULL,
              updated_at = NOW()
-         WHERE id = $5"
+         WHERE id = $5 AND project_id = $6"
     )
     .bind(attempt_no)
     .bind(worker_id)
     .bind(lease_token)
     .bind(lease_seconds as i32)
     .bind(task_id)
+    .bind(&project_id)
     .execute(&mut *transaction)
     .await?;
 
@@ -1386,7 +1390,7 @@ async fn claim_next_task(
 
     let task = WorkerTask {
         id: task_id,
-        project_id: row.get("project_id"),
+        project_id,
         title: row.get("title"),
         description: row.get("description"),
         acceptance_criteria: row.get("acceptance_criteria"),
@@ -1491,11 +1495,19 @@ async fn persist_execution_output(
          SET status = 'succeeded',
              artifact_count = $1,
              completed_at = NOW()
-         WHERE id = $2 AND lease_token = $3 AND status = 'running'"
+         WHERE id = $2
+           AND task_id = $4
+           AND lease_token = $3
+           AND worker_id = $5
+           AND attempt_no = $6
+           AND status = 'running'"
     )
     .bind(output.artifacts.len() as i32)
     .bind(claim.attempt_id)
     .bind(claim.lease_token)
+    .bind(claim.task.id)
+    .bind(&claim.worker_id)
+    .bind(claim.task.attempt_no)
     .execute(&mut *transaction)
     .await
     .map_err(|_| "worker_attempt_store_error")?;
@@ -1532,6 +1544,7 @@ async fn fail_claimed_task(
              END,
              updated_at = NOW()
          WHERE id = $2
+           AND project_id = $6
            AND status = 'running'
            AND lease_owner = $3
            AND lease_token = $4
@@ -1543,6 +1556,7 @@ async fn fail_claimed_task(
     .bind(&claim.worker_id)
     .bind(claim.lease_token)
     .bind(claim.task.attempt_no)
+    .bind(&claim.task.project_id)
     .execute(&mut *transaction)
     .await?;
 
@@ -1554,11 +1568,19 @@ async fn fail_claimed_task(
     sqlx::query(
         "UPDATE ush_task_attempts
          SET status = 'failed', error_code = $1, completed_at = NOW()
-         WHERE id = $2 AND lease_token = $3 AND status = 'running'"
+         WHERE id = $2
+           AND task_id = $4
+           AND lease_token = $3
+           AND worker_id = $5
+           AND attempt_no = $6
+           AND status = 'running'"
     )
     .bind(error_code)
     .bind(claim.attempt_id)
     .bind(claim.lease_token)
+    .bind(claim.task.id)
+    .bind(&claim.worker_id)
+    .bind(claim.task.attempt_no)
     .execute(&mut *transaction)
     .await?;
 
