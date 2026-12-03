@@ -1205,8 +1205,8 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
             AND NOT EXISTS (
                 SELECT 1
                 FROM pg_proc routine
-                JOIN pg_namespace namespace ON namespace.oid = routine.pronamespace
-                WHERE namespace.nspname = 'public'
+                JOIN pg_namespace routine_schema ON routine_schema.oid = routine.pronamespace
+                WHERE routine_schema.nspname = 'public'
                   AND routine.prosecdef
                   AND has_function_privilege(session_user, routine.oid, 'EXECUTE')
             )
