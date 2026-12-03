@@ -427,7 +427,7 @@ jobs:
             | jq -e '.status == "planned" and (.plan.steps | length == 2)' >/dev/null
           # Seed child rows in the other tenant so RLS must hide real data.
           other_attempt_id=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
-            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -Atc "
+            psql -qAt -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -Atc "
               WITH attempt AS (
                 INSERT INTO ush_task_attempts (
                   id, task_id, attempt_no, worker_id, lease_token, status, completed_at
