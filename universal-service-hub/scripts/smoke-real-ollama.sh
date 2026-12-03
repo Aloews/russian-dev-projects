@@ -3,6 +3,8 @@ set -euo pipefail
 
 : "${USH_API_TOKEN:?USH_API_TOKEN is required}"
 : "${USH_WORKER_DB_PASSWORD:?USH_WORKER_DB_PASSWORD is required}"
+: "${USH_WORKER_PROJECT_ID:?USH_WORKER_PROJECT_ID is required}"
+: "${USH_WORKER_DB_ROLE:?USH_WORKER_DB_ROLE is required}"
 
 model="${USH_REAL_MODEL_NAME:-qwen2.5-coder:1.5b}"
 ollama_container="ush-real-ollama"
@@ -58,9 +60,26 @@ fi
 echo "Pulling real local model: $model"
 docker exec "$ollama_container" ollama pull "$model"
 
+# Each project receives a distinct PostgreSQL login. The shared role used by
+# the fixture R0 smoke is already bound to another tenant and must not be
+# reused or silently rebound for this real-model project.
+docker run --rm --network host \
+  -e PGPASSWORD=ush-test-password \
+  -v "$PWD/scripts/provision-worker-role.sql:/provision-worker-role.sql:ro" \
+  postgres:16 sh -ec '
+    psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+      -v worker_password="$USH_WORKER_DB_PASSWORD" \
+      -v worker_role="$USH_WORKER_DB_ROLE" \
+      -f /provision-worker-role.sql
+  ' \
+  -e USH_WORKER_DB_PASSWORD="$USH_WORKER_DB_PASSWORD" \
+  -e USH_WORKER_DB_ROLE="$USH_WORKER_DB_ROLE" >/dev/null
+
 docker run -d --name "$api_container" --network host \
   -e USH_API_TOKEN="$USH_API_TOKEN" \
   -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
+  -e USH_WORKER_PROJECT_ID="$USH_WORKER_PROJECT_ID" \
+  -e USH_WORKER_DB_ROLE="$USH_WORKER_DB_ROLE" \
   -e USH_RATE_LIMIT_PER_MINUTE=1000 \
   -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
   -e USH_LOCAL_MODEL_NAME="$model" \
@@ -168,7 +187,7 @@ jq -e '.status == "approved" and .budget.currency == "USD" and .budget.max_spend
   }
 
 docker run -d --name "$worker_container" --network host \
-  -e USH_WORKER_DATABASE_URL="postgres://ush_worker:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+  -e USH_WORKER_DATABASE_URL="postgres://$USH_WORKER_DB_ROLE:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
   -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
   -e USH_LOCAL_MODEL_NAME="$model" \
   -e USH_WORKER_LEASE_SECONDS=180 \
