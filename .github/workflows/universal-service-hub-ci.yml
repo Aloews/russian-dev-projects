@@ -472,6 +472,36 @@ jobs:
               -v worker_role=ush_worker_r0 \
               -v worker_project_id=r0-smoke-project \
               -f /provision-worker-tenant-role.sql
+
+          # Public SECURITY DEFINER routines are an RLS escape hatch. They must
+          # not inherit PostgreSQL's default PUBLIC EXECUTE grant, and the
+          # worker runtime must fail closed if one is explicitly exposed.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE FUNCTION public.ush_worker_definer_probe() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT TRUE'"
+          definer_execute=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -Atc \
+              "SELECT has_function_privilege('ush_worker_r0', 'public.ush_worker_definer_probe()', 'EXECUTE')")
+          test "$definer_execute" = "f"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-definer-check.log 2>&1; then
+            echo "Worker unexpectedly started while a SECURITY DEFINER function was PUBLIC EXECUTE"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-definer-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "REVOKE EXECUTE ON FUNCTION public.ush_worker_definer_probe() FROM PUBLIC"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP FUNCTION public.ush_worker_definer_probe()"
+
           # Prove direct SQL is tenant-bound, including child task rows.
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 psql -h 127.0.0.1 -U ush -d ush_test -x -c "SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolbypassrls, pg_has_role('ush_worker_r0','ush_worker','MEMBER') AS worker_group_member, has_table_privilege('ush_worker_r0','ush_tasks','SELECT') AS can_read_tasks, has_table_privilege('ush_worker_r0','ush_worker_project_bindings','SELECT') AS can_read_binding, has_schema_privilege('ush_worker_r0','public','USAGE') AS can_use_schema FROM pg_roles WHERE rolname IN ('ush_worker','ush_worker_r0');"
           worker_scope=$(docker run --rm --network host -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc "SELECT session_user = 'ush_worker_r0' AND (SELECT count(*) FROM ush_tasks) = 1 AND (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_task_steps) = 2 AND (SELECT count(*) FROM ush_task_steps WHERE task_id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_task_attempts) = 0 AND (SELECT count(*) FROM ush_task_attempts WHERE task_id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND (SELECT project_id FROM ush_worker_project_bindings) = 'r0-smoke-project'" 2>&1) || { echo "Worker RLS query failed: $worker_scope"; exit 1; }
