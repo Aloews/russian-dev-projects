@@ -68,6 +68,7 @@
         <label for="criteria">Acceptance criteria (one per line)</label>
         <textarea id="criteria" placeholder="A measurable result exists&#10;The result can be read after reload"></textarea>
         <button id="create" class="wide" type="button">Create task and generate plan</button>
+        <button id="new-task" class="secondary wide" type="button">Start a new task</button>
         <p class="muted" style="margin:12px 0 0">Planning uses only the configured local Ollama endpoint. If it is unavailable or returns an invalid plan, the task remains a draft. No paid provider fallback is attempted.</p>
       </section>
       <section class="panel">
@@ -86,6 +87,23 @@
     const connection = byId("connection");
     const message = byId("message");
     const taskList = byId("tasks");
+    // All idempotency state stays in page memory.
+    const pendingCreateKeys = new Map();
+    const confirmedTasks = new Map();
+
+    function taskDraft() {
+      const project = byId("project").value.trim();
+      const title = byId("title").value.trim();
+      const description = byId("description").value.trim();
+      const acceptance = byId("criteria").value.split("\n").map((value) => value.trim()).filter(Boolean);
+      return {
+        project,
+        title,
+        description,
+        acceptance,
+        fingerprint: JSON.stringify({ project, title, description, acceptance })
+      };
+    }
     function credentials() {
       const token = byId("token").value.trim();
       const project = byId("project").value.trim();
@@ -262,32 +280,65 @@
     byId("load").addEventListener("click", () => loadTasks());
     byId("refresh").addEventListener("click", () => loadTasks());
     byId("create").addEventListener("click", async () => {
+      const createButton = byId("create");
+      const newTaskButton = byId("new-task");
+      createButton.disabled = true;
+      newTaskButton.disabled = true;
+      createButton.textContent = "Saving task…";
       try {
-        const { project } = credentials();
-        const acceptance = byId("criteria").value.split("\n").map((value) => value.trim()).filter(Boolean);
-        const task = await api("/v1/projects/" + encodeURIComponent(project) + "/tasks", {
-          method: "POST",
-          body: JSON.stringify({
-            title: byId("title").value,
-            description: byId("description").value,
-            acceptance_criteria: acceptance,
-            idempotency_key: crypto.randomUUID()
-          })
-        });
+        const draft = taskDraft();
+        if (!draft.project || !draft.title || !draft.description || !draft.acceptance.length) {
+          throw new Error("Enter a project, title, description and at least one acceptance criterion.");
+        }
+        credentials();
+        const { project, title, description, acceptance, fingerprint } = draft;
+        let task = confirmedTasks.get(fingerprint);
+        if (!task) {
+          let idempotencyKey = pendingCreateKeys.get(fingerprint);
+          if (!idempotencyKey) {
+            idempotencyKey = crypto.randomUUID();
+            pendingCreateKeys.set(fingerprint, idempotencyKey);
+          }
+          task = await api("/v1/projects/" + encodeURIComponent(project) + "/tasks", {
+            method: "POST",
+            body: JSON.stringify({
+              title,
+              description,
+              acceptance_criteria: acceptance,
+              idempotency_key: idempotencyKey
+            })
+          });
+          pendingCreateKeys.delete(fingerprint);
+          confirmedTasks.set(fingerprint, task);
+        }
         let outcome = "Task " + task.id + " persisted. Requesting a local-model plan…";
         try {
           await api("/v1/projects/" + encodeURIComponent(project) + "/tasks/" + encodeURIComponent(task.id) + "/plan", {
             method: "POST",
             body: "{}"
           });
-          outcome = "Plan generated and persisted. Read-back completed.";
+          outcome = "Task " + task.id + " is saved. Plan status was refreshed from PostgreSQL.";
         } catch (error) {
-          outcome = "Task persisted as draft; planning did not complete: " + error.message;
+          outcome = "Task " + task.id + " is saved as draft; planning did not complete: " + error.message;
         }
         await loadTasks(outcome);
       } catch (error) {
-        message.textContent = error.message;
+        message.textContent = error.message + " Repeating the same request will reuse its idempotency key.";
+      } finally {
+        createButton.disabled = false;
+        newTaskButton.disabled = false;
+        createButton.textContent = "Create task and generate plan";
       }
+    });
+
+    byId("new-task").addEventListener("click", () => {
+      const current = taskDraft();
+      // Confirmed tasks can be intentionally duplicated only after this explicit reset.
+      confirmedTasks.delete(current.fingerprint);
+      byId("title").value = "";
+      byId("description").value = "";
+      byId("criteria").value = "";
+      message.textContent = "Ready for a new task. Unconfirmed request keys remain available for safe retry.";
     });
   </script>
 </body>

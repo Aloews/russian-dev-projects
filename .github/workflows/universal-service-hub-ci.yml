@@ -126,6 +126,8 @@ jobs:
           USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
         run: |
           bash -n scripts/dev-up.sh scripts/dev-down.sh
+          node --check scripts/test-dev-center-idempotency.mjs
+          node scripts/test-dev-center-idempotency.mjs
           docker compose --env-file .env.example -f compose.yml config -q
           ruby - <<'RUBY'
           require "yaml"
