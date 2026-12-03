@@ -48,10 +48,21 @@ $$;
 
 ALTER TABLE ush_worker_project_bindings ENABLE ROW LEVEL SECURITY;
 
+-- A permissive access policy grants the worker group the operation; the
+-- restrictive policy below remains in force even if another permissive policy
+-- is added in a later migration.
+CREATE POLICY ush_worker_binding_select_access
+    ON ush_worker_project_bindings
+    AS PERMISSIVE
+    FOR SELECT
+    TO ush_worker
+    USING (true);
+
 CREATE POLICY ush_worker_binding_select_self
     ON ush_worker_project_bindings
+    AS RESTRICTIVE
     FOR SELECT
-    TO PUBLIC
+    TO ush_worker
     USING (role_name = session_user::name);
 
 GRANT SELECT ON TABLE ush_worker_project_bindings TO ush_worker;
@@ -63,10 +74,19 @@ ALTER TABLE ush_task_artifacts ENABLE ROW LEVEL SECURITY;
 
 -- A completed worker login can see and mutate only tasks bound to its
 -- immutable session_user identity. No project_id parameter or GUC is trusted.
+CREATE POLICY ush_tasks_worker_access
+    ON ush_tasks
+    AS PERMISSIVE
+    FOR ALL
+    TO ush_worker
+    USING (true)
+    WITH CHECK (true);
+
 CREATE POLICY ush_tasks_worker_project_scope
     ON ush_tasks
+    AS RESTRICTIVE
     FOR ALL
-    TO PUBLIC
+    TO ush_worker
     USING (
         EXISTS (
             SELECT 1
@@ -86,10 +106,19 @@ CREATE POLICY ush_tasks_worker_project_scope
 
 -- Child records have no project_id column. Their task_id must resolve to a
 -- task visible to the same worker identity under the parent table's RLS.
+CREATE POLICY ush_task_steps_worker_access
+    ON ush_task_steps
+    AS PERMISSIVE
+    FOR ALL
+    TO ush_worker
+    USING (true)
+    WITH CHECK (true);
+
 CREATE POLICY ush_task_steps_worker_project_scope
     ON ush_task_steps
+    AS RESTRICTIVE
     FOR ALL
-    TO PUBLIC
+    TO ush_worker
     USING (
         EXISTS (
             SELECT 1
@@ -104,11 +133,20 @@ CREATE POLICY ush_task_steps_worker_project_scope
             WHERE parent_task.id = ush_task_steps.task_id
         )
     );
+
+CREATE POLICY ush_task_attempts_worker_access
+    ON ush_task_attempts
+    AS PERMISSIVE
+    FOR ALL
+    TO ush_worker
+    USING (true)
+    WITH CHECK (true);
 
 CREATE POLICY ush_task_attempts_worker_project_scope
     ON ush_task_attempts
+    AS RESTRICTIVE
     FOR ALL
-    TO PUBLIC
+    TO ush_worker
     USING (
         EXISTS (
             SELECT 1
@@ -124,10 +162,19 @@ CREATE POLICY ush_task_attempts_worker_project_scope
         )
     );
 
+CREATE POLICY ush_task_artifacts_worker_access
+    ON ush_task_artifacts
+    AS PERMISSIVE
+    FOR ALL
+    TO ush_worker
+    USING (true)
+    WITH CHECK (true);
+
 CREATE POLICY ush_task_artifacts_worker_project_scope
     ON ush_task_artifacts
+    AS RESTRICTIVE
     FOR ALL
-    TO PUBLIC
+    TO ush_worker
     USING (
         EXISTS (
             SELECT 1
