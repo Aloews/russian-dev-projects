@@ -16,6 +16,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+diagnose_api() {
+  echo "---- API container state ----"
+  docker inspect "$api_container" --format '{{json .State}}' 2>&1 || true
+  echo "---- API container logs ----"
+  docker logs "$api_container" 2>&1 || true
+  echo "---- Ollama container logs ----"
+  docker logs "$ollama_container" 2>&1 || true
+}
+
+diagnose_worker() {
+  echo "---- Worker container state ----"
+  docker inspect "$worker_container" --format '{{json .State}}' 2>&1 || true
+  echo "---- Worker container logs ----"
+  docker logs "$worker_container" 2>&1 || true
+  diagnose_api
+}
+
 echo "::add-mask::$USH_API_TOKEN"
 echo "::add-mask::$USH_WORKER_DB_PASSWORD"
 
@@ -41,7 +58,7 @@ fi
 echo "Pulling real local model: $model"
 docker exec "$ollama_container" ollama pull "$model"
 
-docker run -d --rm --name "$api_container" --network host \
+docker run -d --name "$api_container" --network host \
   -e USH_API_TOKEN="$USH_API_TOKEN" \
   -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
   -e USH_RATE_LIMIT_PER_MINUTE=1000 \
@@ -52,14 +69,15 @@ docker run -d --rm --name "$api_container" --network host \
 
 api_ready=0
 for attempt in $(seq 1 30); do
-  if curl -fsS "$base_url/readyz" >/dev/null; then
+  if curl -fsS "$base_url/readyz" >/dev/null 2>/tmp/ush-api-ready.err; then
     api_ready=1
     break
   fi
   sleep 2
 done
 if [ "$api_ready" -ne 1 ]; then
-  docker logs "$api_container"
+  cat /tmp/ush-api-ready.err 2>/dev/null || true
+  diagnose_api
   exit 1
 fi
 
@@ -71,10 +89,18 @@ curl_admin() {
 
 project_id="r0-real-model-project"
 curl_admin -fsS -X POST "$base_url/v1/projects" \
-  -d "{\"id\":\"$project_id\",\"name\":\"R0 real model smoke\",\"allowed_capabilities\":[\"ai.chat\"],\"allowed_provider_ids\":[]}" >/dev/null
+  -d "{\"id\":\"$project_id\",\"name\":\"R0 real model smoke\",\"allowed_capabilities\":[\"ai.chat\"],\"allowed_provider_ids\":[]}" >/dev/null || {
+    echo "Project creation failed"
+    diagnose_api
+    exit 1
+  }
 
 owner=$(curl_admin -fsS -X POST "$base_url/v1/projects/$project_id/tokens" \
-  -d '{"name":"real-model-owner","role":"owner"}')
+  -d '{"name":"real-model-owner","role":"owner"}') || {
+    echo "Project owner-token creation failed"
+    diagnose_api
+    exit 1
+  }
 owner_token=$(printf '%s' "$owner" | jq -r '.token')
 echo "::add-mask::$owner_token"
 
@@ -85,26 +111,63 @@ curl_owner() {
 }
 
 task_body='{"title":"Generate a bounded Axum README","description":"Write a concise, accurate Markdown README for a minimal Rust Axum service. Describe a GET /healthz route, local development, cargo test, and how to verify the endpoint. Store the artifact at artifacts/README.md. Do not claim to have edited files, run commands, or deployed anything.","acceptance_criteria":["A Markdown artifact describes the GET /healthz Axum service and local verification steps.","The plan has a bounded, dependency-ordered set of steps and the worker returns a result for each step.","The completed artifact can be read from PostgreSQL with a matching SHA-256 digest."],"idempotency_key":"r0-real-qwen-0001"}'
-task=$(curl_owner -fsS -X POST "$base_url/v1/projects/$project_id/tasks" -d "$task_body")
-task_id=$(printf '%s' "$task" | jq -r '.id')
-test "$(printf '%s' "$task" | jq -r '.status')" = "draft"
-
-plan_http=$(curl_owner -sS -o /tmp/ush-real-plan.json -w "%{http_code}" \
-  -X POST "$base_url/v1/projects/$project_id/tasks/$task_id/plan" -d '{}')
-if [ "$plan_http" != "200" ]; then
-  cat /tmp/ush-real-plan.json
-  docker logs "$ollama_container"
+task_http=$(curl_owner -sS -o /tmp/ush-real-task.json -w "%{http_code}" -X POST "$base_url/v1/projects/$project_id/tasks" -d "$task_body") || {
+  diagnose_api
+  exit 1
+}
+if [ "$task_http" != "200" ]; then
+  cat /tmp/ush-real-task.json
+  diagnose_api
   exit 1
 fi
-jq -e '.status == "planned" and .plan.model == "'"$model"'" and (.plan.steps | length >= 1)' \
-  /tmp/ush-real-plan.json >/dev/null
+task=$(cat /tmp/ush-real-task.json)
+task_id=$(printf '%s' "$task" | jq -r '.id')
+task_status=$(printf '%s' "$task" | jq -r '.status')
+if [ "$task_status" != "draft" ]; then
+  echo "New task did not remain a draft; status=$task_status"
+  printf '%s\n' "$task"
+  diagnose_api
+  exit 1
+fi
 
-curl_owner -fsS -X POST \
+plan_http=$(curl_owner -sS -o /tmp/ush-real-plan.json -w "%{http_code}" \
+  -X POST "$base_url/v1/projects/$project_id/tasks/$task_id/plan" -d '{}') || {
+  cat /tmp/ush-real-plan.json 2>/dev/null || true
+  diagnose_api
+  exit 1
+}
+if [ "$plan_http" != "200" ]; then
+  cat /tmp/ush-real-plan.json
+  diagnose_api
+  exit 1
+fi
+if ! jq -e '.status == "planned" and .plan.model == "'"$model"'" and (.plan.steps | length >= 1)' \
+  /tmp/ush-real-plan.json >/dev/null; then
+  echo "Real model plan did not satisfy the structured-plan contract:"
+  cat /tmp/ush-real-plan.json
+  diagnose_api
+  exit 1
+fi
+
+budget_http=$(curl_owner -sS -o /tmp/ush-real-budget.json -w "%{http_code}" -X POST \
   "$base_url/v1/projects/$project_id/tasks/$task_id/budget-approval" \
-  -d '{"approved":true,"max_spend_micros":1000000,"currency":"USD"}' \
-  | jq -e '.status == "approved" and .budget.currency == "USD" and .budget.max_spend_micros == 1000000' >/dev/null
+  -d '{"approved":true,"max_spend_micros":1000000,"currency":"USD"}') || {
+    diagnose_api
+    exit 1
+  }
+if [ "$budget_http" != "200" ]; then
+  cat /tmp/ush-real-budget.json
+  diagnose_api
+  exit 1
+fi
+jq -e '.status == "approved" and .budget.currency == "USD" and .budget.max_spend_micros == 1000000' \
+  /tmp/ush-real-budget.json >/dev/null || {
+    cat /tmp/ush-real-budget.json
+    diagnose_api
+    exit 1
+  }
 
-docker run -d --rm --name "$worker_container" --network host \
+docker run -d --name "$worker_container" --network host \
   -e USH_WORKER_DATABASE_URL="postgres://ush_worker:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
   -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
   -e USH_LOCAL_MODEL_NAME="$model" \
@@ -114,7 +177,10 @@ docker run -d --rm --name "$worker_container" --network host \
 
 succeeded=0
 for attempt in $(seq 1 90); do
-  task_state=$(curl_owner -fsS "$base_url/v1/projects/$project_id/tasks/$task_id")
+  task_state=$(curl_owner -fsS "$base_url/v1/projects/$project_id/tasks/$task_id") || {
+    diagnose_worker
+    exit 1
+  }
   task_status=$(printf '%s' "$task_state" | jq -r '.status')
   if [ "$task_status" = "succeeded" ]; then
     succeeded=1
@@ -122,8 +188,7 @@ for attempt in $(seq 1 90); do
   fi
   if [ "$task_status" = "failed" ]; then
     printf '%s\n' "$task_state"
-    docker logs "$worker_container"
-    docker logs "$ollama_container"
+    diagnose_worker
     exit 1
   fi
   sleep 2
@@ -131,31 +196,58 @@ done
 
 if [ "$succeeded" -ne 1 ]; then
   printf '%s\n' "$task_state"
-  docker logs "$worker_container"
-  docker logs "$ollama_container"
+  diagnose_worker
   echo "Real local-model worker did not complete within the smoke window"
   exit 1
 fi
 
-printf '%s' "$task_state" \
+if ! printf '%s' "$task_state" \
   | jq -e '.status == "succeeded"
       and .actual_cost_micros == 0
       and .attempt_count >= 1
       and .execution_summary != null
-      and (.artifacts | length >= 1)' >/dev/null
+      and (.artifacts | length >= 1)' >/dev/null; then
+  echo "Worker task did not satisfy the succeeded-result contract:"
+  printf '%s\n' "$task_state"
+  diagnose_worker
+  exit 1
+fi
 
 artifact_id=$(printf '%s' "$task_state" | jq -r '.artifacts[0].id')
 artifact=$(curl_owner -fsS \
-  "$base_url/v1/projects/$project_id/tasks/$task_id/artifacts/$artifact_id")
-printf '%s' "$artifact" | jq -e '.path == "artifacts/README.md" and .content_type == "text/markdown" and (.content | length > 100 and contains("healthz"))' >/dev/null
+  "$base_url/v1/projects/$project_id/tasks/$task_id/artifacts/$artifact_id") || {
+    echo "Artifact read API request failed"
+    diagnose_worker
+    exit 1
+  }
+if ! printf '%s' "$artifact" | jq -e '.path == "artifacts/README.md" and .content_type == "text/markdown" and (.content | length > 100 and contains("healthz"))' >/dev/null; then
+  echo "Persisted artifact content did not satisfy the expected contract:"
+  printf '%s\n' "$artifact"
+  diagnose_worker
+  exit 1
+fi
 
 printf '%s' "$artifact" | jq -r '.content' > /tmp/ush-real-artifact.md
 artifact_sha=$(printf '%s' "$artifact" | jq -r '.sha256')
 actual_sha=$(sha256sum /tmp/ush-real-artifact.md | cut -d' ' -f1)
-test "$artifact_sha" = "$actual_sha"
+if [ "$artifact_sha" != "$actual_sha" ]; then
+  echo "Artifact SHA-256 mismatch: expected=$artifact_sha actual=$actual_sha"
+  cat /tmp/ush-real-artifact.md
+  diagnose_worker
+  exit 1
+fi
 
-after_reload=$(curl_owner -fsS "$base_url/v1/projects/$project_id/tasks/$task_id")
-printf '%s' "$after_reload" \
-  | jq -e '.status == "succeeded" and (.artifacts | length >= 1)' >/dev/null
+after_reload=$(curl_owner -fsS "$base_url/v1/projects/$project_id/tasks/$task_id") || {
+  echo "Task read-after-write API request failed"
+  diagnose_worker
+  exit 1
+}
+if ! printf '%s' "$after_reload" \
+  | jq -e '.status == "succeeded" and (.artifacts | length >= 1)' >/dev/null; then
+  echo "Task read-after-write did not return succeeded state:"
+  printf '%s\n' "$after_reload"
+  diagnose_worker
+  exit 1
+fi
 
 echo "Real local Ollama model $model generated a plan, completed an approved task, and persisted a readable SHA-256-verified PostgreSQL artifact."
