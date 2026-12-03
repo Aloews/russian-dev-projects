@@ -37,12 +37,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: universal-service-hub-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: false
+  # Each immutable candidate gets its own run slot; duplicate runs for the same
+  # SHA can be cancelled without a stale model probe blocking newer candidates.
+  group: universal-service-hub-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.sha }}
+  cancel-in-progress: true
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -108,6 +110,10 @@ jobs:
           cache-dependency-path: universal-service-hub/pyproject.toml
       - name: Install
         run: pip install -e ".[dev]"
+      - name: Install Chromium for live Development Center E2E
+        run: |
+          pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
       - name: Ruff
         run: ruff check app tests migrations scripts
       - name: Migration smoke test
@@ -123,9 +129,27 @@ jobs:
         env:
           USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
           USH_DB_PASSWORD: ush-ci-db-password-with-at-least-32-characters
+          USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
         run: |
-          bash -n scripts/dev-up.sh scripts/dev-down.sh
+          bash -n scripts/dev-up.sh scripts/dev-down.sh scripts/smoke-real-ollama.sh
+          node --check scripts/test-dev-center-idempotency.mjs
+          node scripts/test-dev-center-idempotency.mjs
           docker compose --env-file .env.example -f compose.yml config -q
+          ruby - <<'RUBY'
+          require "yaml"
+
+          config = YAML.load_file("compose.yml")
+          services = config.fetch("services")
+          worker = services.fetch("worker")
+          raise "worker receives root API token" if worker.fetch("environment").key?("USH_API_TOKEN")
+          raise "worker must be read-only" unless worker.fetch("read_only") == true
+          raise "worker must drop every Linux capability" unless worker.fetch("cap_drop") == ["ALL"]
+          raise "worker must set no-new-privileges" unless worker.fetch("security_opt").include?("no-new-privileges:true")
+          raise "worker must join only the internal network" unless worker.fetch("networks") == ["ush-internal"]
+          raise "worker network must be internal" unless config.fetch("networks").fetch("ush-internal").fetch("internal") == true
+          raise "Postgres must be internal" unless services.fetch("postgres").fetch("networks") == ["ush-internal"]
+          raise "Ollama must be attached to the local control network" unless services.fetch("ollama").fetch("networks").sort == ["default", "ush-internal"]
+          RUBY
       - name: Local Compose runtime startup smoke
         run: |
           set -eu
@@ -138,8 +162,15 @@ jobs:
       - name: Container smoke test
         env:
           USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
+          USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
         run: |
           set -eu
+          echo "::add-mask::$USH_WORKER_DB_PASSWORD"
+          docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password \
+            -v "$PWD/scripts/provision-worker-role.sql:/provision-worker-role.sql:ro" \
+            postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
+              -v ON_ERROR_STOP=1 -f /provision-worker-role.sql
           docker run -d --rm --name ush-smoke --network host \
             -e USH_API_TOKEN="$USH_API_TOKEN" \
             -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
@@ -147,7 +178,7 @@ jobs:
             universal-service-hub:test
           trap 'docker stop ush-smoke >/dev/null 2>&1 || true' EXIT
           ready=0
-          for attempt in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8000/readyz >/dev/null; then
               ready=1
               break
@@ -158,6 +189,31 @@ jobs:
             docker logs ush-smoke
             exit 1
           fi
+          worker_grants=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -Atc "
+              SELECT
+                NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'ush_worker')
+                AND has_table_privilege('ush_worker','ush_tasks','SELECT')
+                AND has_column_privilege('ush_worker','ush_tasks','lease_token','UPDATE')
+                AND NOT has_column_privilege('ush_worker','ush_tasks','title','UPDATE')
+                AND has_table_privilege('ush_worker','ush_task_steps','SELECT')
+                AND has_table_privilege('ush_worker','ush_task_attempts','SELECT')
+                AND has_table_privilege('ush_worker','ush_task_attempts','INSERT')
+                AND has_table_privilege('ush_worker','ush_task_artifacts','INSERT')
+                AND NOT has_table_privilege('ush_worker','ush_task_artifacts','SELECT')
+                AND has_table_privilege('ush_worker','ush_worker_project_bindings','SELECT')
+                AND NOT has_table_privilege('ush_worker','ush_worker_project_bindings','INSERT')
+                AND NOT has_table_privilege('ush_worker','providers','SELECT')
+                AND NOT has_table_privilege('ush_worker','audit_events','SELECT')
+                AND NOT has_table_privilege('ush_worker','ush_task_artifacts','DELETE')
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_tasks'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_steps'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_attempts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_artifacts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_worker_project_bindings'::regclass)
+            ")
+          test "$worker_grants" = "t"
           curl -fsS http://127.0.0.1:8000/healthz >/dev/null
           curl -fsS -H "Authorization: Bearer $USH_API_TOKEN" \
             http://127.0.0.1:8000/v1/providers >/dev/null
@@ -178,7 +234,6 @@ jobs:
             -H "Content-Type: application/json" \
             -d '{"name":"owner","role":"owner"}')
           owner_token=$(printf '%s' "$owner_response" | jq -r '.token')
-          owner_id=$(printf '%s' "$owner_response" | jq -r '.id')
           echo "::add-mask::$owner_token"
 
           operator_response=$(curl -fsS -X POST http://127.0.0.1:8000/v1/projects/smoke-project/tokens \
@@ -242,7 +297,7 @@ jobs:
             -d '{"name":"rate-limit-proof","role":"viewer"}')
           rate_token=$(printf '%s' "$rate_response" | jq -r '.token')
           echo "::add-mask::$rate_token"
-          for attempt in $(seq 1 100); do
+          for _ in $(seq 1 100); do
             curl -fsS -X POST http://127.0.0.1:8000/v1/providers/select \
               -H "Authorization: Bearer $rate_token" -H "Content-Type: application/json" \
               -d '{"capability":"ai.chat"}' >/dev/null
@@ -272,3 +327,493 @@ jobs:
             exit 1
           fi
           grep -q "Infisical backend requires" /tmp/ush-production-guard.log
+
+      - name: R0 task-plan API and PostgreSQL contract smoke
+        env:
+          USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
+          USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
+        run: |
+          set -eu
+          echo "::add-mask::$USH_WORKER_DB_PASSWORD"
+          python3 scripts/mock_local_ollama.py >/tmp/ush-local-model-fixture.log 2>&1 &
+          model_pid=$!
+          cleanup_r0() {
+            for name in ush-r0-worker-one ush-r0-worker-two ush-r0-smoke; do
+              docker rm -f "$name" >/dev/null 2>&1 || true
+            done
+            kill "$model_pid" >/dev/null 2>&1 || true
+          }
+          trap cleanup_r0 EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:11434/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:11434/healthz >/dev/null
+          docker run -d --name ush-r0-smoke --network host \
+            -e USH_API_TOKEN="$USH_API_TOKEN" \
+            -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
+            -e USH_RATE_LIMIT_PER_MINUTE=1000 \
+            -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
+            -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
+            -e PORT=18001 \
+            universal-service-hub:test >/dev/null
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18001/readyz >/dev/null; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = "1"
+          curl -fsS http://127.0.0.1:18001/ | grep -q "Development Center"
+
+          curl_admin() {
+            curl "$@" -H "Authorization: Bearer $USH_API_TOKEN" -H "Content-Type: application/json"
+          }
+          curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects \
+            -d '{"id":"r0-smoke-project","name":"R0 smoke project","allowed_capabilities":["ai.chat"],"allowed_provider_ids":[]}' >/dev/null
+          owner=$(curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tokens \
+            -d '{"name":"r0-owner","role":"owner"}')
+          owner_token=$(printf '%s' "$owner" | jq -r '.token')
+          echo "::add-mask::$owner_token"
+          curl_owner() {
+            curl "$@" -H "Authorization: Bearer $owner_token" -H "Content-Type: application/json"
+          }
+
+          task_body='{"title":"Verify task plan persistence","description":"Create a bounded project task, obtain a structured plan from the local planning adapter, and verify PostgreSQL read-after-write.","acceptance_criteria":["The task is stored under the selected project.","The plan steps are stored and readable after the planning request."],"idempotency_key":"r0-task-plan-001"}'
+          root_task_status=$(curl -sS -o /dev/null -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $USH_API_TOKEN" -H "Content-Type: application/json" \
+            http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
+          test "$root_task_status" = "403"
+          task=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
+          task_id=$(printf '%s' "$task" | jq -r '.id')
+          test "$(printf '%s' "$task" | jq -r '.status')" = "draft"
+          duplicate=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$task_body")
+          test "$(printf '%s' "$duplicate" | jq -r '.id')" = "$task_id"
+          changed_body='{"title":"Different task","description":"Different request payload","acceptance_criteria":["different"],"idempotency_key":"r0-task-plan-001"}'
+          conflict=$(curl_owner -sS -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks -d "$changed_body")
+          test "$conflict" = "409"
+
+          premature=$(curl_owner -sS -o /dev/null -w "%{http_code}" -X POST \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
+            -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}')
+          test "$premature" = "409"
+
+          curl_owner -fsS -X POST "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/plan" -d '{}' \
+            | jq -e '.status == "planned" and .plan.model == "ush-ci-fixture" and (.plan.steps | length == 2)' >/dev/null
+          curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id" \
+            | jq -e '.status == "planned" and .plan.summary != null and .plan.steps[1].depends_on[0] == "inspect"' >/dev/null
+          curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks" \
+            | jq -e 'length == 1' >/dev/null
+
+          viewer=$(curl_owner -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-smoke-project/tokens \
+            -d '{"name":"r0-viewer","role":"viewer"}')
+          viewer_token=$(printf '%s' "$viewer" | jq -r '.token')
+          echo "::add-mask::$viewer_token"
+          viewer_status=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $viewer_token" \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks")
+          test "$viewer_status" = "403"
+
+          curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects \
+            -d '{"id":"r0-other-project","name":"Other project","allowed_capabilities":["ai.chat"],"allowed_provider_ids":[]}' >/dev/null
+          other=$(curl_admin -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-other-project/tokens \
+            -d '{"name":"other-owner","role":"owner"}')
+          other_token=$(printf '%s' "$other" | jq -r '.token')
+          echo "::add-mask::$other_token"
+          curl_other() {
+            curl "$@" -H "Authorization: Bearer $other_token" -H "Content-Type: application/json"
+          }
+          other_task_body='{"title":"Other tenant task","description":"This task must never be visible to the first tenant worker.","acceptance_criteria":["The worker cannot read this task or its child rows."],"idempotency_key":"r0-other-task-001"}'
+          other_task=$(curl_other -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-other-project/tasks -d "$other_task_body")
+          other_task_id=$(printf '%s' "$other_task" | jq -r '.id')
+          curl_other -fsS -X POST "http://127.0.0.1:18001/v1/projects/r0-other-project/tasks/$other_task_id/plan" -d '{}' \
+            | jq -e '.status == "planned" and (.plan.steps | length == 2)' >/dev/null
+          # Seed child rows in the other tenant so RLS must hide real data.
+          other_attempt_id=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -At -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -c "
+              WITH attempt AS (
+                INSERT INTO ush_task_attempts (
+                  id, task_id, attempt_no, worker_id, lease_token, status, completed_at
+                ) VALUES (
+                  gen_random_uuid(), '$other_task_id'::uuid, 1, 'other-tenant-worker',
+                  gen_random_uuid(), 'failed', NOW()
+                ) RETURNING id
+              ),
+              artifact AS (
+                INSERT INTO ush_task_artifacts (
+                  id, task_id, attempt_id, artifact_path, content_type, content,
+                  sha256, size_bytes
+                )
+                SELECT gen_random_uuid(), '$other_task_id'::uuid, id,
+                       'private/other.md', 'text/markdown', 'other tenant artifact',
+                       repeat('a',64), octet_length('other tenant artifact')
+                FROM attempt
+                RETURNING attempt_id
+              )
+              SELECT attempt_id FROM artifact
+            ")
+          test -n "$other_attempt_id"
+          cross_project=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $other_token" \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
+          test "$cross_project" = "403"
+
+          curl_owner -fsS -X POST \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
+            -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}' \
+            | jq -e '.status == "approved" and .budget.max_spend_micros == 10000 and .budget.currency == "USD"' >/dev/null
+          repeated_approval=$(curl_owner -fsS -X POST \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
+            -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}')
+          test "$(printf '%s' "$repeated_approval" | jq -r '.status')" = "approved"
+
+          # Create a unique DB login bound to the first project only.
+          docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password \
+            -v "$PWD/scripts/provision-worker-tenant-role.sql:/provision-worker-tenant-role.sql:ro" \
+            postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
+              -v ON_ERROR_STOP=1 \
+              -v worker_password="$USH_WORKER_DB_PASSWORD" \
+              -v worker_role=ush_worker_r0 \
+              -v worker_project_id=r0-smoke-project \
+              -f /provision-worker-tenant-role.sql
+
+          # Public SECURITY DEFINER routines are an RLS escape hatch. They must
+          # not inherit PostgreSQL's default PUBLIC EXECUTE grant, and the
+          # worker runtime must fail closed if one is explicitly exposed.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE FUNCTION public.ush_worker_definer_probe() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT TRUE'"
+          definer_execute=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -Atc \
+              "SELECT has_function_privilege('ush_worker_r0', 'public.ush_worker_definer_probe()', 'EXECUTE')")
+          test "$definer_execute" = "f"
+          # Prove runtime defense in depth by temporarily simulating an unsafe PUBLIC grant.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "GRANT EXECUTE ON FUNCTION public.ush_worker_definer_probe() TO PUBLIC"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-definer-check.log 2>&1; then
+            echo "Worker unexpectedly started while a SECURITY DEFINER function was PUBLIC EXECUTE"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-definer-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "REVOKE EXECUTE ON FUNCTION public.ush_worker_definer_probe() FROM PUBLIC"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP FUNCTION public.ush_worker_definer_probe()"
+
+          # Trigger functions run implicitly during DML and do not require
+          # EXECUTE. Even after PUBLIC grants are revoked, a SECURITY DEFINER
+          # trigger on a worker table must prevent worker startup.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE FUNCTION public.ush_worker_definer_trigger_probe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN RETURN NEW; END;'"
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE TRIGGER ush_worker_definer_trigger_probe BEFORE UPDATE ON ush_tasks FOR EACH ROW EXECUTE FUNCTION public.ush_worker_definer_trigger_probe()"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-trigger-check.log 2>&1; then
+            echo "Worker unexpectedly started while a SECURITY DEFINER trigger was attached to ush_tasks"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-trigger-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP TRIGGER ush_worker_definer_trigger_probe ON ush_tasks; DROP FUNCTION public.ush_worker_definer_trigger_probe()"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+
+          # Refuse SECURITY DEFINER functions in any user schema, not only public.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE SCHEMA ush_worker_probe; GRANT USAGE ON SCHEMA ush_worker_probe TO PUBLIC; CREATE FUNCTION ush_worker_probe.definer_probe() RETURNS boolean LANGUAGE sql SECURITY DEFINER AS 'SELECT TRUE'; GRANT EXECUTE ON FUNCTION ush_worker_probe.definer_probe() TO PUBLIC"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-nonpublic-definer-check.log 2>&1; then
+            echo "Worker unexpectedly started while a non-public SECURITY DEFINER function was executable"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-nonpublic-definer-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP SCHEMA ush_worker_probe CASCADE"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+
+          # A worker login must not inherit an extra role or elevated DB attribute.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE ROLE ush_worker_unexpected NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ush_worker_unexpected TO ush_worker_r0"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-extra-role-check.log 2>&1; then
+            echo "Worker unexpectedly started with an additional inherited role"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-extra-role-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "REVOKE ush_worker_unexpected FROM ush_worker_r0; DROP ROLE ush_worker_unexpected; ALTER ROLE ush_worker_r0 CREATEDB"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-createdb-check.log 2>&1; then
+            echo "Worker unexpectedly started with CREATEDB"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-createdb-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "ALTER ROLE ush_worker_r0 NOCREATEDB"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+          # The worker must neither create temporary objects nor start if TEMP is granted later.
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE TEMP TABLE ush_worker_temp_probe(id integer)" \
+              >/tmp/ush-worker-temp-create.log 2>&1; then
+            echo "Worker unexpectedly created a temporary table"
+            exit 1
+          fi
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "GRANT TEMPORARY ON DATABASE ush_test TO ush_worker_r0"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-temp-privilege-check.log 2>&1; then
+            echo "Worker unexpectedly started with TEMPORARY database privilege"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-temp-privilege-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "REVOKE TEMPORARY ON DATABASE ush_test FROM ush_worker_r0"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE TABLE public.ush_worker_owned_probe(id integer); ALTER TABLE public.ush_worker_owned_probe OWNER TO ush_worker"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-ownership-check.log 2>&1; then
+            echo "Worker unexpectedly started while its group owned a database object"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-ownership-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "ALTER TABLE public.ush_worker_owned_probe OWNER TO ush; DROP TABLE public.ush_worker_owned_probe"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
+
+          # Prove direct SQL is tenant-bound, including child task rows.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 psql -h 127.0.0.1 -U ush -d ush_test -x -c "SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolbypassrls, pg_has_role('ush_worker_r0','ush_worker','MEMBER') AS worker_group_member, has_table_privilege('ush_worker_r0','ush_tasks','SELECT') AS can_read_tasks, has_table_privilege('ush_worker_r0','ush_worker_project_bindings','SELECT') AS can_read_binding, has_schema_privilege('ush_worker_r0','public','USAGE') AS can_use_schema FROM pg_roles WHERE rolname IN ('ush_worker','ush_worker_r0');"
+          worker_scope=$(docker run --rm --network host -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc "SELECT session_user = 'ush_worker_r0' AND (SELECT count(*) FROM ush_tasks) = 1 AND (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_task_steps) = 2 AND (SELECT count(*) FROM ush_task_steps WHERE task_id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_task_attempts) = 0 AND (SELECT count(*) FROM ush_task_attempts WHERE task_id = '$other_task_id') = 0 AND (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND (SELECT project_id FROM ush_worker_project_bindings) = 'r0-smoke-project'" 2>&1) || { echo "Worker RLS query failed: $worker_scope"; exit 1; }
+          echo "Worker RLS scope result: $worker_scope"
+          test "$worker_scope" = "t"
+          # A later permissive SELECT policy must not bypass the restrictive tenant policy.
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE POLICY ush_tasks_permissive_negative_control ON ush_tasks AS PERMISSIVE FOR SELECT TO ush_worker USING (TRUE)"
+          foreign_rows=$(docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
+              "SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id'")
+          test "$foreign_rows" = "0"
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DROP POLICY ush_tasks_permissive_negative_control ON ush_tasks"
+
+          # Provision a second independent login and prove the inverse direction.
+          docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password \
+            -v "$PWD/scripts/provision-worker-tenant-role.sql:/provision-worker-tenant-role.sql:ro" \
+            postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
+              -v ON_ERROR_STOP=1 \
+              -v worker_password="ush-other-worker-password-with-32-characters" \
+              -v worker_role=ush_worker_other \
+              -v worker_project_id=r0-other-project \
+              -f /provision-worker-tenant-role.sql
+          worker_b_scope=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-other-worker-password-with-32-characters postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_other -d ush_test -c \
+              "SELECT session_user = 'ush_worker_other' AND
+                 (SELECT count(*) FROM ush_tasks) = 1 AND
+                 (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 1 AND
+                 (SELECT count(*) FROM ush_tasks WHERE id = '$task_id') = 0 AND
+                 (SELECT count(*) FROM ush_task_steps) = 2 AND
+                 (SELECT count(*) FROM ush_task_attempts) = 1 AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'UPDATE') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'DELETE') AND
+                 (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND
+                 (SELECT project_id FROM ush_worker_project_bindings) = 'r0-other-project'")
+          test "$worker_b_scope" = "t"
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "DELETE FROM ush_worker_project_bindings WHERE role_name = 'ush_worker_other'"
+          worker_b_revoked=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-other-worker-password-with-32-characters postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_other -d ush_test -c \
+              "SELECT (SELECT count(*) FROM ush_worker_project_bindings) = 0 AND
+                 (SELECT count(*) FROM ush_tasks) = 0 AND
+                 (SELECT count(*) FROM ush_task_steps) = 0 AND
+                 (SELECT count(*) FROM ush_task_attempts) = 0 AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT')")
+          test "$worker_b_revoked" = "t"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_other:ush-other-worker-password-with-32-characters@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-revoked-check.log 2>&1; then
+            echo "Worker unexpectedly passed healthcheck after tenant binding revocation"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-revoked-check.log
+          other_task_update=$(docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -At -h 127.0.0.1 -U ush_worker_r0 -d ush_test -c \
+              "WITH changed AS (UPDATE ush_tasks SET status = 'failed' WHERE id = '$other_task_id' RETURNING id) SELECT count(*) FROM changed")
+          test "$other_task_update" = "0"
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "INSERT INTO ush_task_attempts (id, task_id, attempt_no, worker_id, lease_token, status, completed_at) VALUES (gen_random_uuid(), '$other_task_id'::uuid, 2, 'tenant-breach', gen_random_uuid(), 'failed', NOW())" \
+              >/tmp/ush-worker-attempt-write.log 2>&1; then
+            echo "Worker unexpectedly inserted an attempt for another tenant"
+            exit 1
+          fi
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "INSERT INTO ush_task_artifacts (id, task_id, attempt_id, artifact_path, content_type, content, sha256, size_bytes) VALUES (gen_random_uuid(), '$other_task_id'::uuid, '$other_attempt_id'::uuid, 'private/tenant-breach.md', 'text/markdown', 'tenant breach', repeat('b',64), octet_length('tenant breach'))" \
+              >/tmp/ush-worker-artifact-write.log 2>&1; then
+            echo "Worker unexpectedly inserted an artifact for another tenant"
+            exit 1
+          fi
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "UPDATE ush_worker_project_bindings SET project_id = 'r0-other-project' WHERE role_name = session_user" \
+              >/tmp/ush-worker-binding-write.log 2>&1; then
+            echo "Worker unexpectedly changed its tenant binding"
+            exit 1
+          fi
+
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test >/tmp/ush-worker-privileged-role.log 2>&1; then
+            echo "Worker unexpectedly started with the privileged API database login"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-privileged-role.log
+
+          docker run -d --rm --name ush-r0-worker-one --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
+            -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
+            -e USH_WORKER_LEASE_SECONDS=5 \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test >/dev/null
+          running=0
+          for _ in $(seq 1 20); do
+            task_state=$(curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
+            task_status=$(printf '%s' "$task_state" | jq -r '.status')
+            fixture_seen=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:11434/worker-attempt-one)
+            if [ "$task_status" = "running" ] && [ "$fixture_seen" = "200" ]; then running=1; break; fi
+            sleep 1
+          done
+          test "$running" = "1"
+          docker kill ush-r0-worker-one >/dev/null
+          sleep 6
+
+          docker run -d --rm --name ush-r0-worker-two --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
+            -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
+            -e USH_WORKER_LEASE_SECONDS=5 \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test >/dev/null
+
+          succeeded=0
+          for _ in $(seq 1 40); do
+            task_state=$(curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
+            task_status=$(printf '%s' "$task_state" | jq -r '.status')
+            if [ "$task_status" = "succeeded" ]; then succeeded=1; break; fi
+            sleep 2
+          done
+          test "$succeeded" = "1"
+          printf '%s' "$task_state" \
+            | jq -e '.status == "succeeded"
+                and .attempt_count == 2
+                and .actual_cost_micros == 0
+                and .execution_summary != null
+                and (.plan.steps | length == 2)
+                and all(.plan.steps[]; .status == "succeeded" and .result_summary != null)
+                and (.attempts | length == 2)
+                and .attempts[0].status == "abandoned"
+                and .attempts[1].status == "succeeded"
+                and .attempts[1].artifact_count == 1
+                and (.artifacts | length == 1)' >/dev/null
+          artifact_id=$(printf '%s' "$task_state" | jq -r '.artifacts[0].id')
+          curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/artifacts" \
+            | jq -e 'length == 1 and .[0].path == "artifacts/result.md"' >/dev/null
+          artifact=$(curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/artifacts/$artifact_id")
+          printf '%s' "$artifact" \
+            | jq -e '.content | contains("R0 worker completed")' >/dev/null
+          artifact_sha=$(printf '%s' "$artifact" | jq -r '.sha256')
+          # jq -r appends a newline; stream the decoded JSON string bytes unchanged.
+          actual_sha=$(printf '%s' "$artifact" | jq -j '.content' | sha256sum | cut -d' ' -f1)
+          test "$artifact_sha" = "$actual_sha"
+
+          docker restart ush-r0-smoke >/dev/null
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18001/readyz >/dev/null; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = "1"
+          after_restart=$(curl_owner -fsS "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/artifacts/$artifact_id")
+          test "$(printf '%s' "$after_restart" | jq -r '.sha256')" = "$artifact_sha"
+          artifact_cross_project=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $other_token" \
+            "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/artifacts/$artifact_id")
+          test "$artifact_cross_project" = "403"
+          USH_E2E_URL="http://127.0.0.1:18001" \
+            USH_E2E_PROJECT="r0-smoke-project" \
+            USH_E2E_OWNER_TOKEN="$owner_token" \
+            USH_E2E_EXPECTED_MODEL="ush-ci-fixture" \
+            python3 scripts/e2e_dev_center.py
+          echo "R0 API, PostgreSQL, worker crash-recovery, artifact read-back and Chromium browser E2E passed; model response came from a CI fixture, not real inference."
+
+      - name: Real local Qwen structured-plan and worker smoke
+        env:
+          USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
+          USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
+          USH_REAL_MODEL_NAME: qwen2.5-coder:1.5b
+        run: bash scripts/smoke-real-ollama.sh

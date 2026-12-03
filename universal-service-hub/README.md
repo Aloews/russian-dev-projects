@@ -4,13 +4,13 @@ A provider-neutral control plane for the user's applications. It is designed to 
 
 ## Current status
 
-**Rust control plane implemented; production activation remains incomplete.** The production container uses an Axum/Tokio/SQLx Rust binary. It includes PostgreSQL-backed project/token management, provider registry/selection, health probes, audit, AI chat routing and read-only verification adapters for hosting, database, storage, PostgreSQL and Redis services. Provider credentials resolve through Infisical references. Private database/Redis hosts are rejected unless exact DNS names are explicitly allowlisted with `USH_ALLOWED_PRIVATE_HOSTS`. The legacy FastAPI implementation remains a compatibility/reference target. The provider checks are not live connections until credentials are added and verified. Deployment/resource mutation, object upload/download, queue orchestration, budgets/quotas, production rollout and live Infisical/provider smoke tests remain outstanding.
+**Rust control plane implemented; production activation remains incomplete.** The production container uses an Axum/Tokio/SQLx Rust binary. It includes PostgreSQL-backed project/token management, provider registry/selection, health probes, audit, AI chat routing and read-only verification adapters for hosting, database, storage, PostgreSQL and Redis services. Provider credentials resolve through Infisical references. Private database/Redis hosts are rejected unless exact DNS names are explicitly allowlisted with `USH_ALLOWED_PRIVATE_HOSTS`. The legacy FastAPI implementation remains a compatibility/reference target. The provider checks are not live connections until credentials are added and verified. Deployment/resource mutation, object upload/download, general-purpose provider queues, cross-service budgets/quotas, production rollout and live Infisical/provider smoke tests remain outstanding.
 
 ## Security-first product roadmap
 
 Security is the primary product requirement. The complete milestone map, threat model, data classification, controls and release gates are documented in docs/SECURITY_FIRST_ROADMAP.md, with current verified state in docs/MAP.md and control requirements in docs/SECURITY.md. Tracking: https://github.com/Aloews/russian-dev-projects/issues/40.
 
-The Hub is not production-ready or security-certified. Customer-facing identity, MFA/passkeys, full tenant RLS, encrypted OAuth vault, managed KMS key lifecycle, security operations and independent verification remain gated roadmap work.
+The Hub is not production-ready or security-certified. R0 adds PostgreSQL RLS to its task/worker data domain, but this does not establish tenant isolation across every Hub table and integration. Customer-facing identity, MFA/passkeys, encrypted OAuth vault, managed KMS key lifecycle, security operations and independent security review remain gated roadmap work.
 
 ## Provider integration matrix
 
@@ -27,7 +27,7 @@ bash scripts/dev-up.sh
 
 This creates local-only credentials in .env.local, starts PostgreSQL 17 and the Hub, applies SQLx migrations, and checks database readiness plus authenticated API access. The API is available at http://localhost:8000. See docs/OPERATIONS.md for shutdown, direct Rust development and deployment configuration.
 
-The Python/FastAPI files remain a compatibility/reference implementation; they are not the production container entrypoint. The current Hub is an authenticated HTTP API, not a browser-based management UI; the health/readiness URLs are directly viewable in a browser, while administrative operations use the API token.
+The Python/FastAPI files remain a compatibility/reference implementation; they are not the production container entrypoint. The R0 candidate adds a browser Development Center at GET / for project-scoped task intake, plan generation, explicit budget approval and task-ledger read-back. The project-owner token is held in page memory only and is not saved in browser storage. The page itself does not execute tasks: after approval, a separate local worker claims the task using a PostgreSQL lease and persists a bounded text artifact. The worker does not receive the root API token and does not execute shell commands or modify a project repository.
 
 ## API
 
@@ -162,3 +162,34 @@ The separate Autonomous Product Factory workflow orchestrates work in target pro
 The Rust runtime enforces a PostgreSQL-backed fixed-window rate limit per authenticated bearer token. Default: 120 requests per minute. Configure `USH_RATE_LIMIT_PER_MINUTE` between 1 and 10000. Exceeded limits return HTTP 429 and `Retry-After: 60`. This does not replace unauthenticated IP-level throttling at the edge.
 
 Rate-limit fingerprint rows idle for 24 hours are pruned at startup and hourly. This keeps the limiter's metadata table from retaining inactive token fingerprints indefinitely.
+ 
+## R0 Development Center and local worker
+
+The R0 implementation provides a bounded project-task lifecycle in the Rust runtime:
+
+- Project-owner-only task creation, list/read, idempotency and structured planning. Root/admin tokens are deliberately denied task endpoints.
+- Planning uses only the explicitly configured local Ollama-compatible endpoint and model ID. There is no paid-provider fallback.
+- Tasks and ordered plan steps are persisted in PostgreSQL. Owners must explicitly approve a positive USD ceiling before a worker can claim a task.
+- The worker uses expiring, fenced PostgreSQL leases, heartbeats, bounded retries and recovery after an expired lease. Output is restricted to validated text artifacts with bounded paths, content types and sizes.
+- A task worker cannot run shell commands, modify repositories or worktrees, run project builds/tests, or deploy. Those are later milestones, not R0 capabilities.
+
+### Enable local task planning
+
+Task planning and execution are local-only. The Compose file contains an optional Ollama sidecar; it is not started automatically and it disables Ollama cloud features. Model weights are pulled only when explicitly requested:
+
+    docker compose --env-file .env.local -f compose.yml --profile local-model up -d ollama
+    docker compose --env-file .env.local -f compose.yml --profile local-model exec ollama ollama pull <model-id>
+
+Set `USH_LOCAL_MODEL_URL=http://ollama:11434` and `USH_LOCAL_MODEL_NAME` to the exact installed model ID in `.env.local`; restart both the Hub and worker. The sidecar image is pinned to Ollama 0.40.19 and its host port is bound only to 127.0.0.1. No cloud model fallback is configured.
+
+### Worker isolation and scope
+
+The worker connects with a separate PostgreSQL LOGIN role that inherits the non-login `ush_worker` privilege group. Each LOGIN role is immutably bound to one project through `ush_worker_project_bindings`; RLS policies derive scope from PostgreSQL `session_user`, not a request parameter or mutable session variable. The worker cannot read artifact contents, access provider or audit tables, delete records, or execute application-schema functions. The trusted API reads persisted artifact bytes and verifies the SHA-256 digest before returning them.
+
+The Compose development example provisions one worker identity for the project configured by `USH_WORKER_PROJECT_ID` (default: `local-dev`). It does not yet orchestrate a worker fleet for every project automatically. A separate project-specific LOGIN and worker deployment are required for each additional project. `scripts/provision-worker-role.sql` creates the shared non-login privilege group; `scripts/provision-worker-tenant-role.sql` provisions the project-specific LOGIN and binding. `scripts/dev-up.sh` stores generated local credentials in `.env.local` with mode 0600.
+
+### Verification and release gates
+
+The R0 CI path includes PostgreSQL isolation abuse cases with distinct LOGIN principals, forged cross-project writes, binding revocation and a permissive-policy negative control. It also runs a real local Ollama/Qwen model smoke: the model plans a task, the owner explicitly approves its budget, the isolated worker produces an artifact, the API reads the exact bytes back from PostgreSQL, and SHA-256 is checked in an authenticated Chromium journey. These tests run on ephemeral GitHub infrastructure; they are not proof of a production deployment or of inference on the owner's desktop.
+
+**Release status:** implementation and CI/runtime acceptance are evidenced in [docs/MAP.md](docs/MAP.md). Independent human security review of the final PR diff is not recorded, so PR #118 must remain a draft. No production migration, deployment, secret rotation, paid resource provisioning or live user-data change has been performed. Customer-facing OIDC/passkeys/MFA, managed KMS and OAuth vault, full cross-service tenant isolation, backup restore drills and independent security assessment remain gated. R1 repository worktrees, arbitrary tool/shell execution, project builds/tests and deployment remain out of scope.

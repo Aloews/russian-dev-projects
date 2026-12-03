@@ -8,6 +8,45 @@ Build a secure digital-life control plane and universal service aggregator. It c
 
 **Security invariant:** the Hub should not collect or retain data merely because it can. Prefer federated access and provider-side actions; store the minimum metadata needed to operate safely. Sensitive connections are opt-in, read-only by default and individually revocable.
 
+## R0 implementation status — 2026-12-04
+
+The R0 release candidate is consolidated on branch `feature/ush-r0-task-planning-20261202` at exact commit `2540af6fa2697cd43b08d8852ef18205bb741b62`, tracked by draft [PR #118](https://github.com/Aloews/russian-dev-projects/pull/118) against `main`. The former stacked security increment PR #120 was merged into this feature branch; no change was merged to `main`.
+
+### Delivered R0 scope
+
+- Development Center: `GET /`; project-owner-only task create/list/read, structured local planning and explicit positive USD budget approval. Root/admin tokens are denied task operations.
+- Local-model adapter: explicit Ollama-compatible URL and model ID; bounded structured planning; no cloud inference fallback.
+- Durable PostgreSQL tasks and ordered steps; idempotency; explicit budget cap; attempts; expiring fenced leases; heartbeats; bounded retries; crash recovery.
+- Worker output is limited to bounded, validated text artifacts. It does not modify source repositories, create Git worktrees, execute shell commands, run project builds/tests or deploy. Those are later R1 capabilities, not R0 features.
+- Project-scoped worker identities: one non-login `ush_worker` privilege group and a separate PostgreSQL LOGIN role per project. Immutable role-to-project bindings are derived from `session_user`; restrictive RLS protects bindings, tasks, steps, attempts and artifacts.
+- Worker login privilege checks fail closed for superuser/BYPASSRLS, ownership, unexpected role memberships, schema/database create/TEMP privileges and excessive table/column grants. Existing and default PUBLIC function execution and database TEMP access are revoked from the worker boundary.
+- Workers may insert scoped artifacts but cannot SELECT artifact contents. The trusted API reads back the persisted bytes and checks SHA-256; the browser journey verifies the same read-back receipt.
+- Local Compose startup provisions the shared group, waits for migrations, provisions the project's distinct LOGIN identity and only then starts the worker. The worker has no root API token, runs read-only with dropped Linux capabilities on an internal network, and has no public egress.
+- The checked-in local Compose example provisions one worker identity for the configured project (default `local-dev`). It is not yet a multi-tenant worker fleet orchestrator; each additional project needs its own bound LOGIN identity and worker deployment.
+
+### Exact-head verification
+
+Candidate `2540af6fa2697cd43b08d8852ef18205bb741b62` passed the full `universal-service-hub-ci` workflow [run 47213545951](https://github.com/Aloews/russian-dev-projects/actions/runs/47213545951) and `validate-ush-workflow` [run 47213546155](https://github.com/Aloews/russian-dev-projects/actions/runs/47213546155). Both completed successfully on this exact head. The full run included:
+
+- Rust format, Clippy and tests; Python/Ruff/pytest; migration smoke; workflow/action metadata validation and adversarial completion-evidence tests.
+- Docker build, Compose configuration and local runtime startup; container role/grant checks.
+- PostgreSQL tenant-isolation abuse cases using two distinct LOGIN principals, forged cross-project writes, binding revocation and a deliberate permissive-policy negative control.
+- API/PostgreSQL lifecycle, task planning, explicit budget approval, attempt/lease crash recovery, artifact persistence and read-after-write.
+- Real local Ollama `qwen2.5-coder:1.5b` planning and worker inference with cloud features disabled; a bounded persisted artifact; API-side exact-byte SHA-256 verification; authenticated Chromium Development Center journey.
+
+The completed run log explicitly confirms that local Ollama `qwen2.5-coder:1.5b` passed task planning, explicit budget approval, worker execution, SHA-256 artifact read-back and the authenticated Chromium Development Center journey. The separate CI fixture journey also passed; the real-model smoke is recorded separately and was not inferred from the fixture result.
+
+These are CI/runtime integration and user-journey results for the stated candidate. They are not evidence of a production deployment.
+
+### Remaining release gates
+
+- **Independent human security review: NOT VERIFIED.** No independent human reviewer approval is recorded on the final immutable diff. The separate Railway code-review agent could not be started in this account. Do not treat the implementation agent, this coordinator or a green CI run as independent sign-off.
+- **Production deployment: NOT VERIFIED.** No production database migration, production deployment, production secret rotation, paid resource or live user data change was performed.
+- Customer OIDC/passkeys/MFA, managed KMS/encrypted OAuth vault, object-storage isolation/recovery, backup restore drills and independent security assessment remain outside this R0 increment.
+- R1 repository worktrees, arbitrary tool/shell execution, project builds/tests and deployment remain explicitly out of scope.
+
+PR #118 must remain draft until an independent human security review approves the final head. Merge/release and production rollout remain separate owner-authorized gates; a green CI run does not authorize either.
+
 ## Product security hierarchy
 
 1. Identity and account recovery.

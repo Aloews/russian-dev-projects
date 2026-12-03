@@ -19,6 +19,8 @@ use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
 use tracing::{error, info};
 use uuid::Uuid;
 
+mod tasks;
+
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
@@ -1166,10 +1168,368 @@ async fn list_audit(State(state): State<AppState>, headers: HeaderMap, Query(que
     Ok(Json(json!(values)))
 }
 
+
+async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
+    // The RLS boundary is ineffective if a worker accidentally connects as a
+    // superuser, BYPASSRLS role, table owner, or unbound login. Fail closed
+    // before starting the queue loop.
+    let safe_identity: bool = sqlx::query_scalar(
+        r#"
+        SELECT
+            EXISTS (
+                SELECT 1
+                FROM pg_roles role
+                WHERE role.rolname = session_user
+                  AND role.rolcanlogin
+                  AND role.rolinherit
+                  AND NOT role.rolsuper
+                  AND NOT role.rolcreatedb
+                  AND NOT role.rolcreaterole
+                  AND NOT role.rolreplication
+                  AND NOT role.rolbypassrls
+            )
+            AND EXISTS (
+                SELECT 1
+                FROM pg_roles worker_group
+                WHERE worker_group.rolname = 'ush_worker'
+                  AND NOT worker_group.rolcanlogin
+                  AND NOT worker_group.rolsuper
+                  AND NOT worker_group.rolcreatedb
+                  AND NOT worker_group.rolcreaterole
+                  AND NOT worker_group.rolreplication
+                  AND NOT worker_group.rolbypassrls
+            )
+            AND current_user = session_user
+            AND pg_has_role(session_user, 'ush_worker', 'MEMBER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_auth_members membership
+                JOIN pg_roles worker_login ON worker_login.oid = membership.member
+                JOIN pg_roles granted_role ON granted_role.oid = membership.roleid
+                WHERE worker_login.rolname = session_user
+                  AND granted_role.rolname <> 'ush_worker'
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_auth_members membership
+                JOIN pg_roles worker_group ON worker_group.oid = membership.member
+                WHERE worker_group.rolname = 'ush_worker'
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_roles worker_owner
+                WHERE worker_owner.rolname IN (session_user, 'ush_worker')
+                  AND (
+                      EXISTS (SELECT 1 FROM pg_class owned_object WHERE owned_object.relowner = worker_owner.oid)
+                      OR EXISTS (SELECT 1 FROM pg_namespace owned_schema WHERE owned_schema.nspowner = worker_owner.oid)
+                      OR EXISTS (SELECT 1 FROM pg_proc owned_function WHERE owned_function.proowner = worker_owner.oid)
+                      OR EXISTS (SELECT 1 FROM pg_database owned_database WHERE owned_database.datdba = worker_owner.oid)
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_namespace accessible_schema
+                WHERE accessible_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND has_schema_privilege(session_user, accessible_schema.oid, 'CREATE')
+            )
+            AND NOT has_database_privilege(session_user, current_database(), 'CREATE')
+            AND NOT has_database_privilege(session_user, current_database(), 'TEMPORARY')
+            -- The worker's writable surface is intentionally exact. Column-level
+            -- UPDATE is allowed only for lease/attempt state; broad table UPDATE
+            -- grants are rejected because they also expose forbidden columns.
+            AND has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'SELECT')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'status', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'attempt_count', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'lease_owner', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'lease_token', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'lease_expires_at', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'next_attempt_at', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'actual_cost_micros', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'completed_at', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'execution_summary', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'updated_at', 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute column_row
+                WHERE column_row.attrelid = 'public.ush_tasks'::regclass
+                  AND column_row.attnum > 0
+                  AND NOT column_row.attisdropped
+                  AND column_row.attname <> ALL (ARRAY[
+                      'status','attempt_count','lease_owner','lease_token',
+                      'lease_expires_at','next_attempt_at','actual_cost_micros',
+                      'completed_at','execution_summary','updated_at'
+                  ]::name[])
+                  AND has_column_privilege(
+                      session_user, 'public.ush_tasks'::regclass,
+                      column_row.attname, 'UPDATE'
+                  )
+            )
+            AND has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'SELECT')
+            AND has_column_privilege(session_user, 'public.ush_task_steps'::regclass, 'status', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_steps'::regclass, 'result_summary', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_steps'::regclass, 'updated_at', 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute column_row
+                WHERE column_row.attrelid = 'public.ush_task_steps'::regclass
+                  AND column_row.attnum > 0
+                  AND NOT column_row.attisdropped
+                  AND column_row.attname <> ALL (ARRAY[
+                      'status','result_summary','updated_at'
+                  ]::name[])
+                  AND has_column_privilege(
+                      session_user, 'public.ush_task_steps'::regclass,
+                      column_row.attname, 'UPDATE'
+                  )
+            )
+            AND has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'SELECT')
+            AND has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'INSERT')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'status', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'error_code', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'artifact_count', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'completed_at', 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute column_row
+                WHERE column_row.attrelid = 'public.ush_task_attempts'::regclass
+                  AND column_row.attnum > 0
+                  AND NOT column_row.attisdropped
+                  AND column_row.attname <> ALL (ARRAY[
+                      'status','error_code','artifact_count','completed_at'
+                  ]::name[])
+                  AND has_column_privilege(
+                      session_user, 'public.ush_task_attempts'::regclass,
+                      column_row.attname, 'UPDATE'
+                  )
+            )
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'SELECT')
+            AND has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'TRIGGER')
+            AND has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'SELECT')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class accessible_object
+                JOIN pg_namespace object_schema ON object_schema.oid = accessible_object.relnamespace
+                WHERE object_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND accessible_object.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND accessible_object.oid NOT IN (
+                      'ush_tasks'::regclass,
+                      'ush_task_steps'::regclass,
+                      'ush_task_attempts'::regclass,
+                      'ush_task_artifacts'::regclass,
+                      'ush_worker_project_bindings'::regclass
+                  )
+                  AND (
+                      has_table_privilege(session_user, accessible_object.oid, 'SELECT')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'INSERT')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'UPDATE')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'DELETE')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'TRUNCATE')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'REFERENCES')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'TRIGGER')
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class accessible_sequence
+                JOIN pg_namespace sequence_schema ON sequence_schema.oid = accessible_sequence.relnamespace
+                WHERE sequence_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND accessible_sequence.relkind = 'S'
+                  AND (
+                      has_sequence_privilege(session_user, accessible_sequence.oid, 'USAGE')
+                      OR has_sequence_privilege(session_user, accessible_sequence.oid, 'SELECT')
+                      OR has_sequence_privilege(session_user, accessible_sequence.oid, 'UPDATE')
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_proc routine
+                JOIN pg_namespace routine_schema ON routine_schema.oid = routine.pronamespace
+                WHERE routine_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND routine.prosecdef
+                  AND has_function_privilege(session_user, routine.oid, 'EXECUTE')
+            )
+            -- Trigger functions execute implicitly during DML and do not need
+            -- an EXECUTE grant. Refuse SECURITY DEFINER triggers on every
+            -- table the worker can read or mutate.
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_trigger trigger_row
+                JOIN pg_proc routine ON routine.oid = trigger_row.tgfoid
+                WHERE NOT trigger_row.tgisinternal
+                  AND routine.prosecdef
+                  AND trigger_row.tgrelid IN (
+                      'ush_tasks'::regclass,
+                      'ush_task_steps'::regclass,
+                      'ush_task_attempts'::regclass,
+                      'ush_task_artifacts'::regclass,
+                      'ush_worker_project_bindings'::regclass
+                  )
+            )
+            AND (
+                SELECT count(*)
+                FROM ush_worker_project_bindings
+                WHERE role_name = session_user::name
+            ) = 1
+            AND (
+                SELECT count(*) = 5 AND COALESCE(bool_and(relation.relrowsecurity), false)
+                FROM pg_class relation
+                WHERE relation.oid IN (
+                    'ush_tasks'::regclass,
+                    'ush_task_steps'::regclass,
+                    'ush_task_attempts'::regclass,
+                    'ush_task_artifacts'::regclass,
+                    'ush_worker_project_bindings'::regclass
+                )
+            )
+            AND (
+                SELECT count(*) = 5
+                FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND permissive = 'RESTRICTIVE'
+                  AND roles @> ARRAY['ush_worker'::name]
+                  AND policyname IN (
+                      'ush_tasks_worker_project_scope',
+                      'ush_task_steps_worker_project_scope',
+                      'ush_task_attempts_worker_project_scope',
+                      'ush_task_artifacts_worker_project_scope',
+                      'ush_worker_binding_select_self'
+                  )
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_tasks'
+                  AND policyname = 'ush_tasks_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%session_user%'
+                  AND qual ILIKE '%ush_worker_project_bindings%'
+                  AND qual ILIKE '%project_id%'
+                  AND with_check ILIKE '%session_user%'
+                  AND with_check ILIKE '%ush_worker_project_bindings%'
+                  AND with_check ILIKE '%project_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_task_steps'
+                  AND policyname = 'ush_task_steps_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%ush_tasks%'
+                  AND qual ILIKE '%task_id%'
+                  AND with_check ILIKE '%ush_tasks%'
+                  AND with_check ILIKE '%task_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_task_attempts'
+                  AND policyname = 'ush_task_attempts_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%ush_tasks%'
+                  AND qual ILIKE '%task_id%'
+                  AND with_check ILIKE '%ush_tasks%'
+                  AND with_check ILIKE '%task_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_task_artifacts'
+                  AND policyname = 'ush_task_artifacts_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%ush_tasks%'
+                  AND qual ILIKE '%task_id%'
+                  AND with_check ILIKE '%ush_tasks%'
+                  AND with_check ILIKE '%task_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_worker_project_bindings'
+                  AND policyname = 'ush_worker_binding_select_self'
+                  AND permissive = 'RESTRICTIVE'
+                  AND roles @> ARRAY['ush_worker'::name]
+                  AND qual ILIKE '%session_user%'
+                  AND qual ILIKE '%role_name%'
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class relation
+                JOIN pg_roles owner ON owner.oid = relation.relowner
+                WHERE owner.rolname IN (session_user, 'ush_worker')
+                  AND relation.oid IN (
+                      'ush_tasks'::regclass,
+                      'ush_task_steps'::regclass,
+                      'ush_task_attempts'::regclass,
+                      'ush_task_artifacts'::regclass,
+                      'ush_worker_project_bindings'::regclass
+                  )
+            )
+        "#
+    )
+    .fetch_one(db)
+    .await?;
+
+    if !safe_identity {
+        anyhow::bail!(
+            "worker database identity is not a tenant-bound, least-privilege ush_worker login"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    if env::args().nth(1).as_deref() == Some("--healthcheck") {
+        let database_url = env::var("USH_DATABASE_URL")
+            .or_else(|_| env::var("USH_WORKER_DATABASE_URL"))?;
+        let db = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect(&database_url)
+            .await?;
+        let schema_ready: bool = sqlx::query_scalar(
+            "SELECT to_regclass('public.ush_tasks') IS NOT NULL
+                AND to_regclass('public.ush_task_steps') IS NOT NULL
+                AND to_regclass('public.ush_task_attempts') IS NOT NULL
+                AND to_regclass('public.ush_task_artifacts') IS NOT NULL"
+        )
+        .fetch_one(&db)
+        .await?;
+        if !schema_ready {
+            anyhow::bail!("Universal Service Hub task schema is not ready");
+        }
+        if env::var("USH_RUNTIME_ROLE").as_deref() == Ok("worker") {
+            verify_worker_database_identity(&db).await?;
+        }
+        return Ok(());
+    }
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let environment = env::var("USH_ENVIRONMENT").unwrap_or_else(|_| "development".into());
     let secret_backend = env::var("USH_SECRET_BACKEND").unwrap_or_else(|_| if environment == "production" { "infisical".into() } else { "env".into() });
@@ -1179,10 +1539,35 @@ async fn main() -> anyhow::Result<()> {
     if !["env", "infisical"].contains(&secret_backend.as_str()) {
         anyhow::bail!("unsupported USH_SECRET_BACKEND");
     }
+    let runtime_role = env::var("USH_RUNTIME_ROLE").unwrap_or_else(|_| "api".into());
+    match runtime_role.as_str() {
+        "worker" => {
+            let worker_database_url = env::var("USH_WORKER_DATABASE_URL")?;
+            if !worker_database_url.starts_with("postgres://")
+                && !worker_database_url.starts_with("postgresql://")
+            {
+                anyhow::bail!("USH_WORKER_DATABASE_URL must use PostgreSQL");
+            }
+            let worker_db = PgPoolOptions::new()
+                .max_connections(5)
+                .acquire_timeout(Duration::from_secs(10))
+                .connect(&worker_database_url)
+                .await?;
+            verify_worker_database_identity(&worker_db).await?;
+            tasks::run_worker(worker_db).await?;
+            return Ok(());
+        }
+        "api" => {}
+        _ => anyhow::bail!("USH_RUNTIME_ROLE must be api or worker"),
+    }
+
     let database_url = env::var("USH_DATABASE_URL").or_else(|_| env::var("DATABASE_URL"))?;
     if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
         anyhow::bail!("USH_DATABASE_URL must use PostgreSQL");
     }
+    let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&database_url).await?;
+    sqlx::migrate!("./rust-migrations").run(&db).await?;
+
     let admin_token = env::var("USH_API_TOKEN")?;
     if admin_token.len() < 32 { anyhow::bail!("USH_API_TOKEN must contain at least 32 characters"); }
     let rate_limit_per_minute = match env::var("USH_RATE_LIMIT_PER_MINUTE") {
@@ -1192,8 +1577,6 @@ async fn main() -> anyhow::Result<()> {
     if !(1..=10_000).contains(&rate_limit_per_minute) {
         anyhow::bail!("USH_RATE_LIMIT_PER_MINUTE must be between 1 and 10000");
     }
-    let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&database_url).await?;
-    sqlx::migrate!("./rust-migrations").run(&db).await?;
     prune_rate_limit_rows(&db).await?;
     let cleanup_db = db.clone();
     tokio::spawn(async move {
@@ -1248,6 +1631,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let state = AppState { db, admin_token: Arc::new(admin_token), http, infisical, rate_limit_per_minute };
     let app = Router::new()
+        .merge(tasks::router())
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/v1/projects", get(list_projects).post(create_project))

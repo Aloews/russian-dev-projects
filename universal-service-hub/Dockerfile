@@ -12,5 +12,6 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifi
 COPY --from=builder /build/target/release/universal-service-hub /app/universal-service-hub
 USER 65532:65532
 ENV PORT=8000
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 CMD ["/app/universal-service-hub", "--healthcheck"]
 EXPOSE 8000
 ENTRYPOINT ["/app/universal-service-hub"]
