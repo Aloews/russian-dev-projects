@@ -194,7 +194,15 @@ jobs:
                 AND has_table_privilege('ush_worker','ush_task_steps','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','INSERT')
+                AND has_table_privilege('ush_worker','ush_task_artifacts','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_artifacts','INSERT')
+                AND has_table_privilege('ush_worker','ush_worker_principals','SELECT')
+                AND NOT has_table_privilege('ush_worker','ush_worker_principals','INSERT')
+                AND NOT (SELECT rolbypassrls FROM pg_roles WHERE rolname = 'ush_worker')
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_tasks'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_steps'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_attempts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_artifacts'::regclass)
                 AND NOT has_table_privilege('ush_worker','providers','SELECT')
                 AND NOT has_table_privilege('ush_worker','audit_events','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_task_artifacts','DELETE')
@@ -319,6 +327,8 @@ jobs:
         env:
           USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
           USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
+          USH_WORKER_PROJECT_ID: r0-smoke-project
+          USH_WORKER_DB_ROLE: ush_worker
         run: |
           set -eu
           echo "::add-mask::$USH_WORKER_DB_PASSWORD"
@@ -339,6 +349,8 @@ jobs:
           docker run -d --name ush-r0-smoke --network host \
             -e USH_API_TOKEN="$USH_API_TOKEN" \
             -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
+            -e USH_WORKER_PROJECT_ID="$USH_WORKER_PROJECT_ID" \
+            -e USH_WORKER_DB_ROLE="$USH_WORKER_DB_ROLE" \
             -e USH_RATE_LIMIT_PER_MINUTE=1000 \
             -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
             -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
@@ -406,6 +418,13 @@ jobs:
             -H "Authorization: Bearer $other_token" \
             "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
           test "$cross_project" = "403"
+
+          docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password \
+            -v "$PWD/scripts/test-worker-tenant-isolation.sql:/tenant-isolation.sql:ro" \
+            postgres:16 sh -ec '
+              psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -f /tenant-isolation.sql
+            '
 
           curl_owner -fsS -X POST \
             "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/budget-approval" \
