@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Real Chromium E2E for the project-scoped Development Center."""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
+
+
+def required_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise RuntimeError(f"Missing required environment variable: {name}")
+    return value
+
+
+def main() -> None:
+    base_url = required_env("USH_E2E_URL").rstrip("/")
+    project_id = required_env("USH_E2E_PROJECT")
+    owner_token = required_env("USH_E2E_OWNER_TOKEN")
+    task_title = f"Chromium E2E task {uuid.uuid4()}"
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_default_timeout(15_000)
+        try:
+            response = page.goto(base_url + "/", wait_until="networkidle")
+            if response is None or response.status != 200:
+                raise RuntimeError("Development Center did not return HTTP 200")
+            page.get_by_role("heading", name="Development Center").wait_for()
+
+            page.locator("#token").fill(owner_token)
+            page.locator("#project").fill(project_id)
+            page.get_by_role("button", name="Load persisted tasks").click()
+            page.get_by_text("Authenticated project scope", exact=True).wait_for()
+
+            # Credentials are held in page memory only, never persisted by the UI.
+            storage_is_empty = page.evaluate(
+                "() => localStorage.length === 0 && sessionStorage.length === 0"
+            )
+            if not storage_is_empty:
+                raise AssertionError("Development Center persisted browser credentials")
+
+            page.locator("#title").fill(task_title)
+            page.locator("#description").fill(
+                "Create a bounded Markdown artifact and verify its persisted read-back."
+            )
+            page.locator("#criteria").fill(
+                "The worker completes the approved task\n"
+                "The artifact can be read back through the authenticated API"
+            )
+            page.get_by_role(
+                "button", name="Create task and generate plan"
+            ).click()
+
+            task_card = page.locator("article.task").filter(has_text=task_title)
+            task_card.wait_for(state="visible", timeout=30_000)
+            task_card.get_by_role("button", name="Approve budget").wait_for(
+                state="visible", timeout=30_000
+            )
+            task_card.locator(
+                'input[aria-label="Positive USD budget ceiling"]'
+            ).fill("0.01")
+            task_card.get_by_role("button", name="Approve budget").click()
+            page.get_by_text(
+                "Budget ceiling persisted. No execution or spend was started.",
+                exact=True,
+            ).wait_for(timeout=15_000)
+
+            deadline = time.monotonic() + 120
+            final_status = ""
+            while time.monotonic() < deadline:
+                page.get_by_role("button", name="Refresh").click()
+                task_card = page.locator("article.task").filter(has_text=task_title)
+                task_card.wait_for(state="visible", timeout=10_000)
+                final_status = task_card.locator(".pill").inner_text().strip()
+                if final_status == "succeeded":
+                    break
+                if final_status == "failed":
+                    raise AssertionError("Local worker marked the browser task failed")
+                time.sleep(2)
+
+            if final_status != "succeeded":
+                raise TimeoutError(
+                    "Local worker did not complete the browser-created task within 120s"
+                )
+
+            artifact_button = task_card.get_by_role(
+                "button", name="Open artifacts/result.md"
+            )
+            artifact_button.wait_for(state="visible", timeout=15_000)
+            artifact_button.click()
+            page.get_by_text("SHA-256", exact=False).wait_for(timeout=15_000)
+            page.wait_for_function(
+                "() => Array.from(document.querySelectorAll('#tasks pre'))"
+                ".some(node => node.textContent.includes('R0 worker completed'))",
+                timeout=15_000,
+            )
+            artifact_text = "\n".join(
+                page.locator("#tasks pre").all_inner_texts()
+            )
+            if "R0 worker completed" not in artifact_text:
+                raise AssertionError("Persisted artifact content was not rendered")
+
+            print(
+                "Chromium Development Center E2E passed: "
+                "owner authentication, task planning, explicit budget approval, "
+                "worker completion and PostgreSQL artifact read-back."
+            )
+        except PlaywrightTimeoutError as error:
+            raise RuntimeError(
+                f"Development Center browser E2E timed out: {error}"
+            ) from error
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()
