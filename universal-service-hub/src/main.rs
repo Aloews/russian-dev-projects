@@ -1530,7 +1530,11 @@ async fn main() -> anyhow::Result<()> {
 }
 
 
-#[test]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
     fn tls_provider_prioritizes_hybrid_post_quantum_key_exchange() {
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let first_group = provider
@@ -1540,10 +1544,6 @@ async fn main() -> anyhow::Result<()> {
             .name();
         assert_eq!(format!("{first_group:?}"), "X25519MLKEM768");
     }
-
-    #[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn worker_principal_binding_never_rebinds_or_reactivates() {
