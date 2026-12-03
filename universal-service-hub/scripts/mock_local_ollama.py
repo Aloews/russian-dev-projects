@@ -1,11 +1,12 @@
 """Deterministic Ollama-compatible HTTP fixture for CI; never used in deployments."""
 
+import re
+
 http_server = __import__(
     "http.server",
     fromlist=["BaseHTTPRequestHandler", "ThreadingHTTPServer"],
 )
 time_module = __import__("time")
-import re
 WORKER_ATTEMPT_ONE_SEEN = False
 
 PLAN_CONTENT = (
@@ -72,7 +73,7 @@ class Handler(http_server.BaseHTTPRequestHandler):
                 marker = marker_match.group(0).decode("ascii")
                 response_content = response_content.replace(
                     "R0 worker completed and persisted this artifact.",
-                    f"R0 worker completed and persisted this artifact.\\\\n\\\\n{marker}",
+                    f"R0 worker completed and persisted this artifact.\\n\\n{marker}",
                 )
         else:
             response_content = PLAN_CONTENT
