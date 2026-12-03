@@ -83,7 +83,7 @@ services:
       - -ec
       - |
         until pg_isready -h postgres -U ush -d ush; do sleep 1; done
-        psql -v ON_ERROR_STOP=1 -v worker_project_id="$USH_WORKER_PROJECT_ID" -c "INSERT INTO projects (id, name, allowed_capabilities, allowed_provider_ids) VALUES (:'worker_project_id', 'Local worker project', '[]'::jsonb, '[]'::jsonb) ON CONFLICT (id) DO NOTHING"
+        printf '%s\\n' "INSERT INTO projects (id, name, allowed_capabilities, allowed_provider_ids) VALUES (:'worker_project_id', 'Local worker project', '[]'::jsonb, '[]'::jsonb) ON CONFLICT (id) DO NOTHING" | psql -v ON_ERROR_STOP=1 -v worker_project_id="$USH_WORKER_PROJECT_ID"
         psql -v ON_ERROR_STOP=1 -v worker_password="$USH_WORKER_DB_PASSWORD" -v worker_role="$USH_WORKER_ROLE" -v worker_project_id="$USH_WORKER_PROJECT_ID" -f /provision-worker-tenant-role.sql
     depends_on:
       hub:
