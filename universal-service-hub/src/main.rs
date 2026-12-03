@@ -288,14 +288,13 @@ fn validate_worker_principal_binding(
     existing_project: Option<&str>,
     active: bool,
     requested_project: &str,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     match existing_project {
-        None => Ok(()),
+        None => Ok(true),
         Some(existing) if existing != requested_project => {
             Err("worker_role_already_bound_to_another_project")
         }
-        Some(_) if !active => Err("worker_principal_inactive"),
-        Some(_) => Ok(()),
+        Some(_) => Ok(active),
     }
 }
 
@@ -303,7 +302,7 @@ async fn register_worker_principal(
     transaction: &mut Transaction<'_, Postgres>,
     worker_role: &str,
     project_id: &str,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let role_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM pg_roles
@@ -339,7 +338,7 @@ async fn register_worker_principal(
     .map_err(|_| "worker_principal_store_failed")?;
 
     if inserted.rows_affected() == 1 {
-        return Ok(());
+        return Ok(true);
     }
 
     let existing = sqlx::query(
@@ -355,8 +354,7 @@ async fn register_worker_principal(
     .ok_or("worker_principal_store_failed")?;
     let existing_project: String = existing.get("project_id");
     let active: bool = existing.get("active");
-    validate_worker_principal_binding(Some(&existing_project), active, project_id)?;
-    Ok(())
+    validate_worker_principal_binding(Some(&existing_project), active, project_id)
 }
 
 async fn create_project(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<ProjectCreate>) -> ApiResult<Json<Value>> {
@@ -1350,11 +1348,15 @@ async fn main() -> anyhow::Result<()> {
         .await?;
         if project_exists {
             let mut transaction = db.begin().await?;
-            register_worker_principal(&mut transaction, &worker_role, &worker_project)
+            let worker_active = register_worker_principal(&mut transaction, &worker_role, &worker_project)
                 .await
                 .map_err(|error| anyhow::anyhow!(error))?;
             transaction.commit().await?;
-            info!(worker_role, worker_project, "Worker login is bound to one project by database policy");
+            if worker_active {
+                info!(worker_role, worker_project, "Worker login is bound to one project by database policy");
+            } else {
+                info!(worker_role, worker_project, "Worker principal is revoked; API remains available and worker stays idle");
+            }
         } else {
             info!(worker_role, worker_project, "Worker project does not exist yet; binding will be created atomically with that project");
         }
@@ -1458,15 +1460,15 @@ mod tests {
     fn worker_principal_binding_never_rebinds_or_reactivates() {
         assert_eq!(
             validate_worker_principal_binding(None, false, "project-a"),
-            Ok(())
+            Ok(true)
         );
         assert_eq!(
             validate_worker_principal_binding(Some("project-a"), true, "project-a"),
-            Ok(())
+            Ok(true)
         );
         assert_eq!(
             validate_worker_principal_binding(Some("project-a"), false, "project-a"),
-            Err("worker_principal_inactive")
+            Ok(false)
         );
         assert_eq!(
             validate_worker_principal_binding(Some("project-b"), true, "project-a"),
