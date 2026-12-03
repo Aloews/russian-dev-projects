@@ -1,3 +1,85 @@
+-- Seed an independent tenant and a private task/artifact as the database owner.
+DO $
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker_other') THEN
+        CREATE ROLE ush_worker_other
+            NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
+END
+$;
+GRANT ush_worker_base TO ush_worker_other;
+
+INSERT INTO public.ush_worker_principals (principal_role, project_id, active)
+VALUES ('ush_worker_other', 'r0-other-project', TRUE)
+ON CONFLICT (principal_role) DO UPDATE
+    SET active = TRUE
+    WHERE ush_worker_principals.project_id = EXCLUDED.project_id;
+
+INSERT INTO public.ush_tasks (
+    id, project_id, title, description, acceptance_criteria, status,
+    idempotency_key, payload_hash, plan_summary, planner_model, planned_at,
+    budget_cap_micros, budget_currency, budget_approved_at, budget_approved_by, created_by
+) VALUES (
+    '00000000-0000-0000-0000-0000000000b1',
+    'r0-other-project',
+    'Private project B task',
+    'This payload must never be visible to project A worker.',
+    '["Only project B may read this task."]'::jsonb,
+    'approved',
+    'tenant-isolation-seed-b',
+    repeat('a', 64),
+    'A private approved task plan.',
+    'qwen2.5-coder:1.5b',
+    NOW(),
+    10000,
+    'USD',
+    NOW(),
+    'ci',
+    'ci'
+);
+
+INSERT INTO public.ush_task_steps (
+    id, task_id, step_key, ordinal, title, objective, acceptance_criteria, status
+) VALUES (
+    '00000000-0000-0000-0000-0000000000b5',
+    '00000000-0000-0000-0000-0000000000b1',
+    'private-step',
+    1,
+    'Private project B step',
+    'Do not reveal this objective to project A.',
+    '["Only project B may read this step."]'::jsonb,
+    'planned'
+);
+
+INSERT INTO public.ush_task_attempts (
+    id, task_id, attempt_no, worker_id, lease_token, status,
+    artifact_count, started_at, completed_at, error_code
+) VALUES (
+    '00000000-0000-0000-0000-0000000000b2',
+    '00000000-0000-0000-0000-0000000000b1',
+    1,
+    'worker-b-seed',
+    '00000000-0000-0000-0000-0000000000b3',
+    'failed',
+    1,
+    NOW(),
+    NOW(),
+    'seeded_for_isolation_test'
+);
+
+INSERT INTO public.ush_task_artifacts (
+    id, task_id, attempt_id, artifact_path, content_type, content, sha256, size_bytes
+) VALUES (
+    '00000000-0000-0000-0000-0000000000b4',
+    '00000000-0000-0000-0000-0000000000b1',
+    '00000000-0000-0000-0000-0000000000b2',
+    'private/result.md',
+    'text/markdown',
+    'other-tenant-secret-artifact',
+    repeat('0', 64),
+    octet_length('other-tenant-secret-artifact')
+);
+
 -- Adversarial RLS check: two independent worker principals must see only
 -- their mapped project, including task payloads, leases, attempts and artifacts.
 -- Run as the database owner after both projects and the fixture below exist.
