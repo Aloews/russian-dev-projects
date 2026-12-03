@@ -583,6 +583,33 @@ jobs:
             -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
             -e USH_RUNTIME_ROLE=worker \
             universal-service-hub:test --healthcheck >/dev/null
+          # The worker must neither create temporary objects nor start if TEMP is granted later.
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "CREATE TEMP TABLE ush_worker_temp_probe(id integer)" \
+              >/tmp/ush-worker-temp-create.log 2>&1; then
+            echo "Worker unexpectedly created a temporary table"
+            exit 1
+          fi
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "GRANT TEMPORARY ON DATABASE ush_test TO ush_worker_r0"
+          if docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/tmp/ush-worker-temp-privilege-check.log 2>&1; then
+            echo "Worker unexpectedly started with TEMPORARY database privilege"
+            exit 1
+          fi
+          grep -q "worker database identity is not a tenant-bound" /tmp/ush-worker-temp-privilege-check.log
+          docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
+              -c "REVOKE TEMPORARY ON DATABASE ush_test FROM ush_worker_r0"
+          docker run --rm --network host \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_RUNTIME_ROLE=worker \
+            universal-service-hub:test --healthcheck >/dev/null
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
             psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
               -c "CREATE TABLE public.ush_worker_owned_probe(id integer); ALTER TABLE public.ush_worker_owned_probe OWNER TO ush_worker"
