@@ -164,8 +164,7 @@ jobs:
             -e PGPASSWORD=ush-test-password \
             -v "$PWD/scripts/provision-worker-role.sql:/provision-worker-role.sql:ro" \
             postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
-              -v ON_ERROR_STOP=1 -v worker_password="$USH_WORKER_DB_PASSWORD" \
-              -f /provision-worker-role.sql
+              -v ON_ERROR_STOP=1 -f /provision-worker-role.sql
           docker run -d --rm --name ush-smoke --network host \
             -e USH_API_TOKEN="$USH_API_TOKEN" \
             -e USH_DATABASE_URL="postgres://ush:ush-test-password@127.0.0.1:5432/ush_test" \
@@ -184,20 +183,28 @@ jobs:
             docker logs ush-smoke
             exit 1
           fi
-          worker_grants=$(PGPASSWORD="$USH_WORKER_DB_PASSWORD" docker run --rm --network host \
-            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
-            psql -h 127.0.0.1 -U ush_worker -d ush_test -Atc "
+          worker_grants=$(docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -Atc "
               SELECT
-                has_table_privilege('ush_worker','ush_tasks','SELECT')
+                NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'ush_worker')
+                AND has_table_privilege('ush_worker','ush_tasks','SELECT')
                 AND has_column_privilege('ush_worker','ush_tasks','lease_token','UPDATE')
                 AND NOT has_column_privilege('ush_worker','ush_tasks','title','UPDATE')
                 AND has_table_privilege('ush_worker','ush_task_steps','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','INSERT')
                 AND has_table_privilege('ush_worker','ush_task_artifacts','INSERT')
+                AND has_table_privilege('ush_worker','ush_worker_project_bindings','SELECT')
+                AND NOT has_table_privilege('ush_worker','ush_worker_project_bindings','INSERT')
                 AND NOT has_table_privilege('ush_worker','providers','SELECT')
                 AND NOT has_table_privilege('ush_worker','audit_events','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_task_artifacts','DELETE')
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_tasks'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_steps'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_attempts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_artifacts'::regclass)
+                AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_worker_project_bindings'::regclass)
             ")
           test "$worker_grants" = "t"
           curl -fsS http://127.0.0.1:8000/healthz >/dev/null
@@ -402,6 +409,36 @@ jobs:
             -d '{"name":"other-owner","role":"owner"}')
           other_token=$(printf '%s' "$other" | jq -r '.token')
           echo "::add-mask::$other_token"
+          curl_other() {
+            curl "$@" -H "Authorization: Bearer $other_token" -H "Content-Type: application/json"
+          }
+          other_task_body='{"title":"Other tenant task","description":"This task must never be visible to the first tenant worker.","acceptance_criteria":["The worker cannot read this task or its child rows."],"idempotency_key":"r0-other-task-001"}'
+          other_task=$(curl_other -fsS -X POST http://127.0.0.1:18001/v1/projects/r0-other-project/tasks -d "$other_task_body")
+          other_task_id=$(printf '%s' "$other_task" | jq -r '.id')
+          curl_other -fsS -X POST "http://127.0.0.1:18001/v1/projects/r0-other-project/tasks/$other_task_id/plan" -d '{}' \
+            | jq -e '.status == "planned" and (.plan.steps | length == 2)' >/dev/null
+          # Seed child rows in the other tenant so RLS must hide real data.
+          other_attempt_id=$(docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
+            psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 -Atc "
+              WITH attempt AS (
+                INSERT INTO ush_task_attempts (
+                  id, task_id, attempt_no, worker_id, lease_token, status, completed_at
+                ) VALUES (
+                  gen_random_uuid(), '$other_task_id'::uuid, 1, 'other-tenant-worker',
+                  gen_random_uuid(), 'failed', NOW()
+                ) RETURNING id
+              )
+              INSERT INTO ush_task_artifacts (
+                id, task_id, attempt_id, artifact_path, content_type, content,
+                sha256, size_bytes
+              )
+              SELECT gen_random_uuid(), '$other_task_id'::uuid, id,
+                     'private/other.md', 'text/markdown', 'other tenant artifact',
+                     repeat('a',64), octet_length('other tenant artifact')
+              FROM attempt
+              RETURNING attempt_id
+            ")
+          test -n "$other_attempt_id"
           cross_project=$(curl -sS -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $other_token" \
             "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id")
@@ -416,8 +453,76 @@ jobs:
             -d '{"approved":true,"max_spend_micros":10000,"currency":"USD"}')
           test "$(printf '%s' "$repeated_approval" | jq -r '.status')" = "approved"
 
+          # Create a unique DB login bound to the first project only.
+          docker run --rm --network host \
+            -e PGPASSWORD=ush-test-password \
+            -v "$PWD/scripts/provision-worker-tenant-role.sql:/provision-worker-tenant-role.sql:ro" \
+            postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
+              -v ON_ERROR_STOP=1 \
+              -v worker_password="$USH_WORKER_DB_PASSWORD" \
+              -v worker_role=ush_worker_r0 \
+              -v worker_project_id=r0-smoke-project \
+              -f /provision-worker-tenant-role.sql
+          # Prove direct SQL is tenant-bound, including child task rows.
+          worker_scope=$(docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc "
+              SELECT
+                (SELECT count(*) FROM ush_tasks) = 1
+                AND (SELECT count(*) FROM ush_tasks WHERE id = '$other_task_id') = 0
+                AND (SELECT count(*) FROM ush_task_steps) = 2
+                AND (SELECT count(*) FROM ush_task_steps WHERE task_id = '$other_task_id') = 0
+                AND (SELECT count(*) FROM ush_task_attempts) = 0
+                AND (SELECT count(*) FROM ush_task_attempts WHERE task_id = '$other_task_id') = 0
+                AND (SELECT count(*) FROM ush_worker_project_bindings) = 1
+                AND (SELECT project_id FROM ush_worker_project_bindings) = 'r0-smoke-project'
+            ")
+          if [ "$worker_scope" != "t" ]; then
+            echo "Worker scope assertion failed for session_user=ush_worker_r0"
+            docker run --rm --network host -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \\
+              psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -x -c "
+                SELECT session_user, current_user,
+                  (SELECT count(*) FROM ush_worker_project_bindings) AS visible_bindings,
+                  (SELECT count(*) FROM ush_tasks) AS visible_tasks,
+                  (SELECT count(*) FROM ush_task_steps) AS visible_steps,
+                  (SELECT count(*) FROM ush_task_attempts) AS visible_attempts;
+                SELECT role_name, project_id FROM ush_worker_project_bindings;
+                SELECT id, project_id, status FROM ush_tasks;
+              "
+          fi
+          test "$worker_scope" = "t"
+          other_task_update=$(docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -Atc \
+              "UPDATE ush_tasks SET status = 'failed' WHERE id = '$other_task_id' RETURNING id")
+          test -z "$other_task_update"
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "INSERT INTO ush_task_attempts (id, task_id, attempt_no, worker_id, lease_token, status, completed_at) VALUES (gen_random_uuid(), '$other_task_id'::uuid, 2, 'tenant-breach', gen_random_uuid(), 'failed', NOW())" \
+              >/tmp/ush-worker-attempt-write.log 2>&1; then
+            echo "Worker unexpectedly inserted an attempt for another tenant"
+            exit 1
+          fi
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "INSERT INTO ush_task_artifacts (id, task_id, attempt_id, artifact_path, content_type, content, sha256, size_bytes) VALUES (gen_random_uuid(), '$other_task_id'::uuid, '$other_attempt_id'::uuid, 'private/tenant-breach.md', 'text/markdown', 'tenant breach', repeat('b',64), octet_length('tenant breach'))" \
+              >/tmp/ush-worker-artifact-write.log 2>&1; then
+            echo "Worker unexpectedly inserted an artifact for another tenant"
+            exit 1
+          fi
+          if docker run --rm --network host \
+            -e PGPASSWORD="$USH_WORKER_DB_PASSWORD" postgres:16 \
+            psql -h 127.0.0.1 -U ush_worker_r0 -d ush_test -v ON_ERROR_STOP=1 \
+              -c "UPDATE ush_worker_project_bindings SET project_id = 'r0-other-project' WHERE role_name = session_user" \
+              >/tmp/ush-worker-binding-write.log 2>&1; then
+            echo "Worker unexpectedly changed its tenant binding"
+            exit 1
+          fi
+
           docker run -d --rm --name ush-r0-worker-one --network host \
-            -e USH_WORKER_DATABASE_URL="postgres://ush_worker:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
             -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
             -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
             -e USH_WORKER_LEASE_SECONDS=5 \
@@ -436,7 +541,7 @@ jobs:
           sleep 6
 
           docker run -d --rm --name ush-r0-worker-two --network host \
-            -e USH_WORKER_DATABASE_URL="postgres://ush_worker:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+            -e USH_WORKER_DATABASE_URL="postgres://ush_worker_r0:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
             -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
             -e USH_LOCAL_MODEL_NAME="ush-ci-fixture" \
             -e USH_WORKER_LEASE_SECONDS=5 \
