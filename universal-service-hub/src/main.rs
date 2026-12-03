@@ -1233,6 +1233,7 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
                   AND has_schema_privilege(session_user, accessible_schema.oid, 'CREATE')
             )
             AND NOT has_database_privilege(session_user, current_database(), 'CREATE')
+            AND NOT has_database_privilege(session_user, current_database(), 'TEMPORARY')
             AND NOT EXISTS (
                 SELECT 1
                 FROM pg_class accessible_object
