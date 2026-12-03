@@ -22,6 +22,7 @@ def main() -> None:
     project_id = required_env("USH_E2E_PROJECT")
     owner_token = required_env("USH_E2E_OWNER_TOKEN")
     task_title = f"Chromium E2E task {uuid.uuid4()}"
+    expected_model = os.environ.get("USH_E2E_EXPECTED_MODEL", "").strip()
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
@@ -62,6 +63,10 @@ def main() -> None:
             task_card.get_by_role("button", name="Approve budget").wait_for(
                 state="visible", timeout=30_000
             )
+            if expected_model and expected_model not in task_card.inner_text():
+                raise AssertionError(
+                    f"Expected planner model {expected_model!r} was not shown in the task card"
+                )
             task_card.locator(
                 'input[aria-label="Positive USD budget ceiling"]'
             ).fill("0.01")
