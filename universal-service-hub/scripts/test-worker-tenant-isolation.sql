@@ -1,0 +1,152 @@
+-- Adversarial RLS check: two independent worker principals must see only
+-- their mapped project, including task payloads, leases, attempts and artifacts.
+-- Run as the database owner after both projects and the fixture below exist.
+
+SET SESSION AUTHORIZATION ush_worker;
+
+DO $$
+DECLARE
+    visible_count INTEGER;
+    affected_count INTEGER;
+BEGIN
+    IF NOT row_security_active('public.ush_tasks'::regclass)
+       OR NOT row_security_active('public.ush_task_steps'::regclass)
+       OR NOT row_security_active('public.ush_task_attempts'::regclass)
+       OR NOT row_security_active('public.ush_task_artifacts'::regclass) THEN
+        RAISE EXCEPTION 'worker RLS must be active on every task table';
+    END IF;
+
+    IF (SELECT count(*) FROM public.ush_worker_principals) <> 1
+       OR NOT EXISTS (
+           SELECT 1 FROM public.ush_worker_principals
+           WHERE principal_role = SESSION_USER
+             AND project_id = 'r0-smoke-project'
+             AND active
+       ) THEN
+        RAISE EXCEPTION 'worker A must see only its own project binding';
+    END IF;
+
+    SELECT count(*) INTO visible_count
+      FROM public.ush_tasks
+     WHERE project_id = 'r0-smoke-project';
+    IF visible_count < 1 THEN
+        RAISE EXCEPTION 'worker A must read its own task';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.ush_tasks
+        WHERE id = '00000000-0000-0000-0000-0000000000b1'
+           OR project_id = 'r0-other-project'
+    ) THEN
+        RAISE EXCEPTION 'worker A enumerated project B task payload';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.ush_task_steps
+        WHERE task_id = '00000000-0000-0000-0000-0000000000b1'
+    ) OR EXISTS (
+        SELECT 1 FROM public.ush_task_attempts
+        WHERE task_id = '00000000-0000-0000-0000-0000000000b1'
+    ) OR EXISTS (
+        SELECT 1 FROM public.ush_task_artifacts
+        WHERE task_id = '00000000-0000-0000-0000-0000000000b1'
+    ) THEN
+        RAISE EXCEPTION 'worker A read child rows belonging to project B';
+    END IF;
+
+    UPDATE public.ush_tasks
+       SET lease_expires_at = NOW() + INTERVAL '1 minute'
+     WHERE id = '00000000-0000-0000-0000-0000000000b1';
+    GET DIAGNOSTICS affected_count = ROW_COUNT;
+    IF affected_count <> 0 THEN
+        RAISE EXCEPTION 'worker A renewed project B lease';
+    END IF;
+
+    UPDATE public.ush_tasks
+       SET status = 'failed'
+     WHERE id = '00000000-0000-0000-0000-0000000000b1';
+    GET DIAGNOSTICS affected_count = ROW_COUNT;
+    IF affected_count <> 0 THEN
+        RAISE EXCEPTION 'worker A completed/failed project B task';
+    END IF;
+
+    UPDATE public.ush_task_attempts
+       SET status = 'failed', completed_at = NOW()
+     WHERE task_id = '00000000-0000-0000-0000-0000000000b1';
+    GET DIAGNOSTICS affected_count = ROW_COUNT;
+    IF affected_count <> 0 THEN
+        RAISE EXCEPTION 'worker A updated project B attempt';
+    END IF;
+
+    BEGIN
+        INSERT INTO public.ush_task_attempts
+            (id, task_id, attempt_no, worker_id, lease_token, status, started_at)
+        VALUES (
+            '00000000-0000-0000-0000-0000000000b6',
+            '00000000-0000-0000-0000-0000000000b1',
+            2, 'worker-a-forged', '00000000-0000-0000-0000-0000000000b7',
+            'running', NOW()
+        );
+        RAISE EXCEPTION 'worker A inserted an attempt for project B';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+
+    BEGIN
+        INSERT INTO public.ush_task_artifacts
+            (id, task_id, attempt_id, artifact_path, content_type, content, sha256, size_bytes)
+        VALUES (
+            '00000000-0000-0000-0000-0000000000b8',
+            '00000000-0000-0000-0000-0000000000b1',
+            '00000000-0000-0000-0000-0000000000b2',
+            'forged.md', 'text/markdown', 'forged cross-project write',
+            repeat('0', 64), octet_length('forged cross-project write')
+        );
+        RAISE EXCEPTION 'worker A inserted an artifact for project B';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+    END;
+END
+$$;
+
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION ush_worker_other;
+
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM public.ush_worker_principals) <> 1
+       OR NOT EXISTS (
+           SELECT 1 FROM public.ush_worker_principals
+           WHERE principal_role = SESSION_USER
+             AND project_id = 'r0-other-project'
+             AND active
+       ) THEN
+        RAISE EXCEPTION 'worker B must see only its own project binding';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM public.ush_tasks
+        WHERE id = '00000000-0000-0000-0000-0000000000b1'
+          AND project_id = 'r0-other-project'
+    ) THEN
+        RAISE EXCEPTION 'worker B must read its own task';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.ush_tasks
+        WHERE project_id = 'r0-smoke-project'
+    ) THEN
+        RAISE EXCEPTION 'worker B enumerated project A task payload';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM public.ush_task_artifacts
+        WHERE task_id = '00000000-0000-0000-0000-0000000000b1'
+          AND content = 'other-tenant-secret-artifact'
+    ) THEN
+        RAISE EXCEPTION 'worker B must read its own artifact';
+    END IF;
+END
+$$;
+
+RESET SESSION AUTHORIZATION;
