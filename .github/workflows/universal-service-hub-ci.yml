@@ -511,7 +511,7 @@ jobs:
           # trigger on a worker table must prevent worker startup.
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
             psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
-              -c "CREATE FUNCTION public.ush_worker_definer_trigger_probe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS \$fn\$ BEGIN RETURN NEW; END; \$fn\$"
+              -c "CREATE FUNCTION public.ush_worker_definer_trigger_probe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN RETURN NEW; END;'"
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
             psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
               -c "CREATE TRIGGER ush_worker_definer_trigger_probe BEFORE UPDATE ON ush_tasks FOR EACH ROW EXECUTE FUNCTION public.ush_worker_definer_trigger_probe()"
