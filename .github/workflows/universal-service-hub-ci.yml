@@ -201,6 +201,7 @@ jobs:
                 AND has_table_privilege('ush_worker','ush_task_attempts','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','INSERT')
                 AND has_table_privilege('ush_worker','ush_task_artifacts','INSERT')
+                AND NOT has_table_privilege('ush_worker','ush_task_artifacts','SELECT')
                 AND has_table_privilege('ush_worker','ush_worker_project_bindings','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_worker_project_bindings','INSERT')
                 AND NOT has_table_privilege('ush_worker','providers','SELECT')
@@ -667,13 +668,12 @@ jobs:
                  (SELECT count(*) FROM ush_tasks WHERE id = '$task_id') = 0 AND
                  (SELECT count(*) FROM ush_task_steps) = 2 AND
                  (SELECT count(*) FROM ush_task_attempts) = 1 AND
-                 (SELECT count(*) FROM ush_task_artifacts) = 1 AND
-                 has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT') AND
                  NOT has_table_privilege(session_user, 'ush_task_artifacts', 'UPDATE') AND
                  NOT has_table_privilege(session_user, 'ush_task_artifacts', 'DELETE') AND
                  (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND
                  (SELECT project_id FROM ush_worker_project_bindings) = 'r0-other-project' AND
-                 EXISTS (SELECT 1 FROM ush_task_artifacts WHERE content = 'other tenant artifact')")
+")
           test "$worker_b_scope" = "t"
           docker run --rm --network host -e PGPASSWORD=ush-test-password postgres:16 \
             psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
@@ -685,7 +685,7 @@ jobs:
                  (SELECT count(*) FROM ush_tasks) = 0 AND
                  (SELECT count(*) FROM ush_task_steps) = 0 AND
                  (SELECT count(*) FROM ush_task_attempts) = 0 AND
-                 (SELECT count(*) FROM ush_task_artifacts) = 0")
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT')")
           test "$worker_b_revoked" = "t"
           if docker run --rm --network host \
             -e USH_WORKER_DATABASE_URL="postgres://ush_worker_other:ush-other-worker-password-with-32-characters@127.0.0.1:5432/ush_test" \
