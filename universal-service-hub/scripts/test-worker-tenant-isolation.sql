@@ -1,12 +1,12 @@
 -- Seed an independent tenant and a private task/artifact as the database owner.
-DO $
+DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker_other') THEN
         CREATE ROLE ush_worker_other
             NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 END
-$;
+$$;
 GRANT ush_worker_base TO ush_worker_other;
 
 INSERT INTO public.ush_worker_principals (principal_role, project_id, active)
