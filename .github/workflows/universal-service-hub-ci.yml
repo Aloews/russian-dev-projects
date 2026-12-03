@@ -518,6 +518,8 @@ jobs:
         env:
           USH_API_TOKEN: ush-ci-token-with-at-least-32-characters
           USH_WORKER_DB_PASSWORD: ush-ci-worker-db-password-with-at-least-32-characters
+          USH_WORKER_PROJECT_ID: r0-real-model-project
+          USH_WORKER_DB_ROLE: ush_worker_real
           USH_REAL_MODEL_NAME: qwen2.5-coder:1.5b
         run: bash scripts/smoke-real-ollama.sh
 
