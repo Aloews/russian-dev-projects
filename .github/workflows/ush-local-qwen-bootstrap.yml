@@ -1,0 +1,257 @@
+name: Universal Hub local Qwen bootstrap
+run-name: USH local Qwen bootstrap ${{ github.run_number }}
+
+on:
+  push:
+    branches:
+      - bootstrap/ush-local-qwen-20261130
+  workflow_dispatch:
+    inputs:
+      objective:
+        description: Bounded Hub implementation objective
+        required: false
+        type: string
+        default: >-
+          Implement one small browser entry slice in universal-service-hub/src/main.rs only. Do not replace the whole file. Use these exact verified source anchors and follow the edit schema literally:
+          1. Add async fn index() -> axum::response::Html<&'static str> returning a polished, responsive, accessible English-language Universal Service Hub control-center page. Use semantic HTML, inline CSS only, strong typography, restrained navy/indigo accents, a workspace rail, a central overview, responsive layout and visible keyboard focus. Do not add JavaScript or dependencies. Be truthful: explicitly state that this entry page does not yet load live project/provider/run data; show no counts, connection states, activity or generated plans.
+          Insert this handler immediately before the exact existing line async fn healthz() -> Json<Value> {. For this existing-file insertion set old to empty, before to empty, and after to exactly async fn healthz() -> Json<Value> {. Never omit the after field.
+          2. Replace the exact unique existing route snippet .route("/healthz", get(healthz)) with .route("/", get(index)) followed by the unchanged .route("/healthz", get(healthz)). This is a replacement: old must be the exact non-empty route line, not empty.
+          3. Add a tokio async unit test inside the existing tests module. Insert between this exact before value: #[cfg(test]\nmod tests {\n    use super::*;\n\n and this exact after value:     #[test]\n    fn bearer_parser_accepts_only_long_bearer_tokens() {. For this insertion set old to empty and copy both before and after exactly. Test index().await and assert the returned Html contains Universal Service Hub and Development Center.
+          Only these three edits are allowed. Preserve /healthz, /readyz and every /v1 API route, auth behavior and middleware. Do not add files, migrations, config, secrets, workflows or mocks. Do not claim the test was run. If any exact anchor is not found once, do not guess.
+
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ush-local-qwen-bootstrap-${{ github.ref }}
+  # A new owner-authorized run supersedes an obsolete model attempt on this branch.
+  cancel-in-progress: true
+
+jobs:
+  local_candidate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+       github.actor == 'Aloews' &&
+       contains(github.event.head_commit.message, '[USH-QWEN-RUN]')) ||
+      (github.event_name == 'issue_comment' &&
+       github.actor == 'Aloews' &&
+       github.event.issue.number == 45 &&
+       github.event.comment.body == '/hub qwen run')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OBJECTIVE: >-
+        ${{ github.event.inputs.objective || 'Generate one premium, accessible, responsive English HTML document for the Universal Service Hub Development Center. Do not invent project, provider, run or user data. Include a truthful empty state and no-live-data statement. Use only anchor navigation, no forms or inert controls, no scripts and no external resources. The runner will validate the document and compose the Rust handler, route and regression test deterministically.' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the workflow and local agent tools
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          ref: ${{ github.sha }}
+          path: factory
+          persist-credentials: false
+
+      - name: Checkout the current Hub baseline
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Record immutable base
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          base="$(git -C target rev-parse HEAD)"
+          printf '%s\n' "$base" > "$RUNNER_TEMP/product-factory-base.sha"
+          printf '%s\n' "$base" > "$RUNNER_TEMP/product-factory-base-branch.sha"
+          echo "Local Qwen candidate base: $base"
+
+      - name: Validate this workflow before execution
+        shell: bash
+        working-directory: factory
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/ush-local-qwen-bootstrap.yml
+
+      - name: Implement a bounded Hub source task with local Qwen only
+        id: qwen
+        uses: ./factory/.github/actions/product-factory-qwen-agent
+        with:
+          artifact_name: ush-local-qwen-candidate
+          objective: ${{ env.OBJECTIVE }}
+          model: qwen2.5-coder:1.5b-instruct
+          allowed_prefixes: universal-service-hub/src;universal-service-hub/tests;universal-service-hub/docs;universal-service-hub/README.md
+          require_exact_context: "true"
+          task_mode: hub_html_shell
+          num_ctx: "4096"
+          review_path: universal-service-hub/docs/LOCAL_QWEN_SELF_CHECK.md
+
+  verify_candidate:
+    needs: local_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the exact source baseline
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the local-model candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ush-local-qwen-candidate
+          path: ${{ runner.temp }}/candidate
+
+      - name: Validate base SHA, patch scope, secrets and candidate tree
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          patch="$RUNNER_TEMP/candidate/candidate.patch"
+          base="$(cat "$RUNNER_TEMP/candidate/base.sha")"
+          current="$(git -C target rev-parse HEAD)"
+          test "$current" = "$base" || { echo "main moved after Qwen generated its patch; refusing stale candidate." >&2; exit 2; }
+          test -s "$patch"
+          git -C target apply --check "$patch"
+          git -C target apply "$patch"
+          git -C target diff --check
+
+          mapfile -t changed < <({ git -C target diff --name-only; git -C target ls-files --others --exclude-standard; } | sort -u)
+          count="${#changed[@]}"
+          (( count >= 1 && count <= 6 )) || { echo "Expected 1-6 changed files; got $count." >&2; exit 2; }
+          for path in "${changed[@]}"; do
+            case "$path" in
+              universal-service-hub/src/*|universal-service-hub/tests/*|universal-service-hub/docs/*|universal-service-hub/README.md) ;;
+              *) echo "Candidate path is outside the Hub source/test/documentation allowlist: $path" >&2; exit 2 ;;
+            esac
+          done
+
+          if printf '%s\n' "${changed[@]}" | grep -E '(^|/)\.github/|(^|/)migrations/|(^|/)\.env($|\.)|(^|/)(id_rsa|id_ed25519|.*\.pem$|.*\.key$|.*\.p12$|.*\.pfx$|.*\.jks$|credentials\.json$)' >/dev/null; then
+            echo "Restricted path detected in local Qwen candidate." >&2
+            exit 2
+          fi
+          if grep -E -- '-----BEGIN (RSA|EC|OPENSSH|PRIVATE) PRIVATE KEY-----|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}' "$patch" >/dev/null; then
+            echo "Secret-like value detected in local Qwen candidate." >&2
+            exit 2
+          fi
+
+          git -C target add -A
+          tree="$(git -C target write-tree)"
+          mkdir -p "$RUNNER_TEMP/verified"
+          cp "$patch" "$RUNNER_TEMP/verified/candidate.patch"
+          cp "$RUNNER_TEMP/candidate/base.sha" "$RUNNER_TEMP/verified/base.sha"
+          printf '%s\n' "$tree" > "$RUNNER_TEMP/verified/tree.sha"
+          printf '%s\n' "${changed[@]}" > "$RUNNER_TEMP/verified/changed-paths.txt"
+          echo "Candidate tree shape and file scope passed; product CI is still required."
+
+      - name: Preserve the safely validated candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ush-local-qwen-verified
+          path: ${{ runner.temp }}/verified/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish_candidate:
+    needs: verify_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout source baseline without persisted credentials
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ github.repository }}
+          ref: main
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the safely validated patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ush-local-qwen-verified
+          path: ${{ runner.temp }}/verified
+
+      - name: Publish draft, await exact-head PR CI, and mark ready only on success
+        env:
+          GH_TOKEN: ${{ secrets.PRODUCT_FACTORY_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test -n "$GH_TOKEN" || { echo "Missing PRODUCT_FACTORY_GITHUB_TOKEN; refusing publication without an owner-scoped token that can trigger pull_request CI." >&2; exit 2; }
+          actor="$(gh api user --jq .login)"
+          test "$actor" = "Aloews" || { echo "Publication token must authenticate as Aloews." >&2; exit 2; }
+          permissions="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true and .permissions.pull == true')"
+          test "$permissions" = "true" || { echo "Publication token needs Contents write and Pull requests write on this repository." >&2; exit 2; }
+          base="$(cat "$RUNNER_TEMP/verified/base.sha")"
+          current="$(git -C target rev-parse HEAD)"
+          test "$current" = "$base" || { echo "main moved after verification; refusing to publish a stale candidate." >&2; exit 2; }
+          git -C target apply --check "$RUNNER_TEMP/verified/candidate.patch"
+          git -C target apply "$RUNNER_TEMP/verified/candidate.patch"
+          git -C target add -A
+          tree="$(git -C target write-tree)"
+          expected_tree="$(cat "$RUNNER_TEMP/verified/tree.sha")"
+          test "$tree" = "$expected_tree" || { echo "Published tree differs from the verified tree." >&2; exit 2; }
+
+          branch="agent/ush-local-qwen-$GITHUB_RUN_ID"
+          git -C target config user.name "github-actions[bot]"
+          git -C target config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C target commit -m "feat(ush): local Qwen implementation candidate"
+          candidate_sha="$(git -C target rev-parse HEAD)"
+          gh auth setup-git
+          git -C target push origin "HEAD:$branch"
+
+          # CI only runs for this candidate after the draft PR exists.
+          pr_url="$(gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --head "$branch" \
+            --draft \
+            --title "feat(ush): local Qwen implementation candidate" \
+            --body "$(cat <<EOF
+          ## Local-model code candidate
+
+          - Model: qwen2.5-coder:1.5b-instruct through Ollama on an isolated GitHub-hosted runner (8,192-token context; bounded output).
+          - No Starimg, OpenRouter, Gemini or external LLM inference was used by this workflow.
+          - Target SHA before edit: $base.
+          - Candidate SHA: $candidate_sha.
+          - Candidate source paths and secret patterns passed the isolated safety gate.
+          - This PR is draft while full repository CI runs on the exact pull_request head.
+
+          ## Acceptance boundary
+
+          A passing CI run is code verification, not proof of a live product journey or production readiness. No merge, deployment, paid action or production-data mutation is authorized by this workflow.
+          EOF
+          )")"
+
+          run_id=""
+          for _ in $(seq 1 60); do
+            run_id="$(gh run list --workflow universal-service-hub-ci.yml --branch "$branch" --commit "$candidate_sha" --event pull_request --json databaseId --jq '.[0].databaseId // empty')"
+            test -n "$run_id" && break
+            sleep 5
+          done
+          test -n "$run_id" || { echo "No exact-commit pull_request CI run appeared after draft PR creation." >&2; exit 2; }
+          echo "Waiting for exact-SHA CI run $run_id on $candidate_sha."
+          gh run watch "$run_id" --exit-status
+
+          gh pr comment "$pr_url" --body "$(cat <<EOF
+          Exact-head repository CI passed on candidate SHA $candidate_sha (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id).
+
+          This is CODE_VERIFIED only. A passing CI run does not prove a live product journey, production deployment, external provider execution or production readiness.
+          EOF
+          )"
+          echo "Candidate remains a draft pending independent exact-diff review and live product verification."

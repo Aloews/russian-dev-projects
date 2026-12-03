@@ -1,5 +1,5 @@
 name: Product Factory local Qwen fallback
-description: Run bounded Qwen2.5-Coder 3B fallback, validate patch paths and export candidate artifact
+description: Run a bounded local Qwen coding fallback, validate patch paths and export a candidate artifact
 
 inputs:
   objective:
@@ -8,6 +8,30 @@ inputs:
   artifact_name:
     description: Candidate artifact name consumed by the existing verification pipeline
     required: true
+  allowed_prefixes:
+    description: Optional semicolon-separated target path prefixes the local model may edit
+    required: false
+    default: ""
+  model:
+    description: Local Ollama model tag
+    required: false
+    default: qwen2.5-coder:3b
+  require_exact_context:
+    description: Require before/after fields for safe edits to existing files
+    required: false
+    default: "false"
+  task_mode:
+    description: Local agent task mode
+    required: false
+    default: json_edits
+  num_ctx:
+    description: Ollama context length
+    required: false
+    default: "8192"
+  review_path:
+    description: Relative path for the model self-check artifact
+    required: false
+    default: docs/PRODUCT_FACTORY_QWEN_REVIEW.md
 
 runs:
   using: composite
@@ -16,7 +40,7 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.ollama/models
-        key: ollama-qwen2.5-coder-3b-v1-${{ runner.os }}
+        key: ollama-${{ inputs.model }}-v1-${{ runner.os }}
 
     - name: Install pinned Caveman skill source
       shell: bash
@@ -43,8 +67,10 @@ runs:
       shell: bash
       run: python3 -m py_compile "$GITHUB_ACTION_PATH/../../scripts/qwen_local_agent.py"
 
-    - name: Install Ollama and Qwen2.5-Coder 3B
+    - name: Install Ollama and the selected Qwen model
       shell: bash
+      env:
+        OLLAMA_MODEL: ${{ inputs.model }}
       run: |
         set -Eeuo pipefail
         curl --connect-timeout 10 --max-time 120 -fsSL https://ollama.com/install.sh -o "$RUNNER_TEMP/install-ollama.sh"
@@ -66,30 +92,37 @@ runs:
           echo "Ollama API did not become ready." >&2
           exit 1
         fi
-        timeout 240s env OLLAMA_MODELS="$HOME/.ollama/models" ollama pull qwen2.5-coder:3b
-        timeout 30s env OLLAMA_MODELS="$HOME/.ollama/models" ollama show qwen2.5-coder:3b >/dev/null
-        curl -fsS http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(x.get("name","").startswith("qwen2.5-coder:3b") for x in d.get("models",[])); print("Verified local model: qwen2.5-coder:3b")'
+        timeout 240s env OLLAMA_MODELS="$HOME/.ollama/models" ollama pull "$OLLAMA_MODEL"
+        timeout 30s env OLLAMA_MODELS="$HOME/.ollama/models" ollama show "$OLLAMA_MODEL" >/dev/null
+        curl -fsS http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; d=json.load(sys.stdin); model=sys.argv[1]; assert any(x.get("name","").startswith(model) for x in d.get("models",[])), f"missing model: {model}"; print(f"Verified local model: {model}")' "$OLLAMA_MODEL"
 
     - name: Generate bounded patch with Qwen
       shell: bash
       env:
         TARGET_WORKDIR: ${{ github.workspace }}/target
         OBJECTIVE: ${{ inputs.objective }}
-        OLLAMA_MODEL: qwen2.5-coder:3b
+        ALLOWED_PREFIXES: ${{ inputs.allowed_prefixes }}
+        OLLAMA_MODEL: ${{ inputs.model }}
+        OLLAMA_NUM_CTX: ${{ inputs.num_ctx }}
+        QWEN_REQUIRE_EXACT_CONTEXT: ${{ inputs.require_exact_context }}
+        QWEN_TASK_MODE: ${{ inputs.task_mode }}
         CAVEMAN_SKILL_PATH: ${{ runner.temp }}/caveman/skills/caveman/SKILL.md
         REALITY_FIRST_SKILL_PATH: ${{ runner.temp }}/reality-first-business.md
         PRODUCT_FACTORY_CONTRACT_PATH: ${{ runner.temp }}/product-factory-agent-contract.md
         TARGET_AGENTS_TEMPLATE_PATH: ${{ runner.temp }}/target-agents-template.md
+        QWEN_REVIEW_PATH: ${{ inputs.review_path }}
       run: python3 "$GITHUB_ACTION_PATH/../../scripts/qwen_local_agent.py"
 
     - name: Create candidate patch
       shell: bash
+      env:
+        QWEN_REVIEW_PATH: ${{ inputs.review_path }}
       run: |
         set -Eeuo pipefail
         cd target
         rm -f PRODUCT_FACTORY_VERIFICATION.md
         git add -A
-        git reset -q -- docs/PRODUCT_FACTORY_QWEN_REVIEW.md || true
+        git reset -q -- "$QWEN_REVIEW_PATH" || true
         git diff --cached --check
         if git diff --cached --quiet; then
           echo "Qwen produced no candidate changes." >&2
