@@ -290,7 +290,14 @@ async fn register_worker_principal(
     project_id: &str,
 ) -> Result<(), &'static str> {
     let role_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)"
+        "SELECT EXISTS(
+             SELECT 1 FROM pg_roles
+             WHERE rolname = $1
+               AND rolcanlogin
+               AND NOT rolsuper
+               AND NOT rolbypassrls
+               AND rolname <> 'ush_worker_base'
+         )"
     )
     .bind(worker_role)
     .fetch_one(&mut **transaction)
