@@ -350,15 +350,25 @@ async fn register_worker_principal(
                )
                AND NOT EXISTS (
                    SELECT 1
+                   FROM pg_namespace accessible_schema
+                   WHERE accessible_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                     AND has_schema_privilege(pg_roles.rolname, accessible_schema.oid, 'CREATE')
+               )
+               AND NOT has_database_privilege(pg_roles.rolname, current_database(), 'CREATE')
+               AND NOT EXISTS (
+                   SELECT 1
                    FROM pg_class accessible_object
                    WHERE accessible_object.relnamespace NOT IN (
                            'pg_catalog'::regnamespace,
                            'information_schema'::regnamespace
                          )
                      AND accessible_object.relkind IN ('r', 'p', 'v', 'm', 'f')
-                     AND accessible_object.relname NOT IN (
-                         'ush_tasks', 'ush_task_steps', 'ush_task_attempts',
-                         'ush_task_artifacts', 'ush_worker_principals'
+                     AND NOT (
+                         accessible_object.relnamespace = 'public'::regnamespace
+                         AND accessible_object.relname IN (
+                             'ush_tasks', 'ush_task_steps', 'ush_task_attempts',
+                             'ush_task_artifacts', 'ush_worker_principals'
+                         )
                      )
                      AND (
                          has_table_privilege(pg_roles.rolname, accessible_object.oid, 'SELECT')
