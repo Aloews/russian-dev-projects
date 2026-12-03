@@ -65,15 +65,15 @@ docker exec "$ollama_container" ollama pull "$model"
 # reused or silently rebound for this real-model project.
 docker run --rm --network host \
   -e PGPASSWORD=ush-test-password \
+  -e USH_WORKER_DB_PASSWORD="$USH_WORKER_DB_PASSWORD" \
+  -e USH_WORKER_DB_ROLE="$USH_WORKER_DB_ROLE" \
   -v "$PWD/scripts/provision-worker-role.sql:/provision-worker-role.sql:ro" \
   postgres:16 sh -ec '
     psql -h 127.0.0.1 -U ush -d ush_test -v ON_ERROR_STOP=1 \
       -v worker_password="$USH_WORKER_DB_PASSWORD" \
       -v worker_role="$USH_WORKER_DB_ROLE" \
       -f /provision-worker-role.sql
-  ' \
-  -e USH_WORKER_DB_PASSWORD="$USH_WORKER_DB_PASSWORD" \
-  -e USH_WORKER_DB_ROLE="$USH_WORKER_DB_ROLE" >/dev/null
+  ' >/dev/null
 
 docker run -d --name "$api_container" --network host \
   -e USH_API_TOKEN="$USH_API_TOKEN" \
