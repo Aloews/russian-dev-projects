@@ -262,4 +262,10 @@ if ! printf '%s' "$after_reload" \
   exit 1
 fi
 
-echo "Real local Ollama model $model generated a plan, completed an approved task, and persisted a readable SHA-256-verified PostgreSQL artifact."
+USH_E2E_URL="$base_url" \
+  USH_E2E_PROJECT="$project_id" \
+  USH_E2E_OWNER_TOKEN="$owner_token" \
+  USH_E2E_EXPECTED_MODEL="$model" \
+  python3 scripts/e2e_dev_center.py
+
+echo "Real local Ollama model $model passed task planning, explicit budget approval, worker execution, SHA-256 artifact read-back and the authenticated Chromium Development Center journey."
