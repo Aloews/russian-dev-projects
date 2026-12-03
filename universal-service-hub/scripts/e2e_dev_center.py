@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import time
 import uuid
 
@@ -121,12 +123,29 @@ def main() -> None:
             artifact_button.click()
             artifact_pre = task_card.locator("pre").nth(artifact_pre_count)
             artifact_pre.wait_for(state="visible", timeout=15_000)
-            page.get_by_text("SHA-256", exact=False).wait_for(timeout=15_000)
-            artifact_text = artifact_pre.inner_text()
+            # The page's live status message is the authoritative read-back
+            # receipt. Scope the locator by ID: the task's plan preview can
+            # contain the literal text "SHA-256" and must not create ambiguity.
+            message = page.locator("#message")
+            message.wait_for(state="visible", timeout=15_000)
+            message_text = message.inner_text()
+            digest_match = re.search(r"Artifact read from PostgreSQL · SHA-256 ([0-9a-f]{64})", message_text)
+            if digest_match is None:
+                raise AssertionError(
+                    "The browser did not display the PostgreSQL artifact SHA-256 receipt: "
+                    + message_text
+                )
+            artifact_text = artifact_pre.text_content() or ""
             if artifact_marker not in artifact_text:
                 raise AssertionError(
                     "The actual PostgreSQL artifact content did not contain the "
                     f"task-specific marker; artifact path={artifact_path!r}"
+                )
+            calculated_sha = hashlib.sha256(artifact_text.encode("utf-8")).hexdigest()
+            if digest_match.group(1) != calculated_sha:
+                raise AssertionError(
+                    "The browser artifact SHA-256 did not match the displayed "
+                    "PostgreSQL receipt"
                 )
 
             print(
