@@ -61,6 +61,10 @@ class Handler(http_server.BaseHTTPRequestHandler):
                 global WORKER_ATTEMPT_ONE_SEEN
                 WORKER_ATTEMPT_ONE_SEEN = True
                 time_module.sleep(15)
+            elif b"attempt_no=2" in request_body:
+                # The test worker lease is five seconds. This request must outlive
+                # the lease once and still complete, proving heartbeat renewal.
+                time_module.sleep(7)
             response_content = EXECUTION_CONTENT
         else:
             response_content = PLAN_CONTENT

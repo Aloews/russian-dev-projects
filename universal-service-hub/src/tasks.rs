@@ -1526,7 +1526,8 @@ async fn fail_claimed_task(
            AND status = 'running'
            AND lease_owner = $3
            AND lease_token = $4
-           AND attempt_count = $5"
+           AND attempt_count = $5
+           AND lease_expires_at > NOW()"
     )
     .bind(next_status)
     .bind(claim.task.id)
@@ -1623,6 +1624,68 @@ async fn execute_claimed_task(
     persist_execution_output(db, claim, &output).await
 }
 
+fn worker_heartbeat_interval_seconds(lease_seconds: i64) -> u64 {
+    (lease_seconds / 3).clamp(1, 200) as u64
+}
+
+async fn renew_task_lease(
+    db: &PgPool,
+    claim: &ClaimedTask,
+    lease_seconds: i64,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE ush_tasks
+         SET lease_expires_at = NOW() + ($1 * INTERVAL '1 second'),
+             updated_at = NOW()
+         WHERE id = $2
+           AND project_id = $3
+           AND status = 'running'
+           AND lease_owner = $4
+           AND lease_token = $5
+           AND attempt_count = $6
+           AND lease_expires_at > NOW()"
+    )
+    .bind(lease_seconds as i32)
+    .bind(claim.task.id)
+    .bind(&claim.task.project_id)
+    .bind(&claim.worker_id)
+    .bind(claim.lease_token)
+    .bind(claim.task.attempt_no)
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+async fn execute_claimed_task_with_heartbeat(
+    db: &PgPool,
+    http: &reqwest::Client,
+    claim: &ClaimedTask,
+    base_url: &str,
+    model: &str,
+    lease_seconds: i64,
+) -> Result<(), &'static str> {
+    let interval_seconds = worker_heartbeat_interval_seconds(lease_seconds);
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(interval_seconds));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+
+    let execution = execute_claimed_task(db, http, claim, base_url, model);
+    tokio::pin!(execution);
+
+    loop {
+        tokio::select! {
+            result = &mut execution => return result,
+            _ = heartbeat.tick() => {
+                match renew_task_lease(db, claim, lease_seconds).await {
+                    Ok(true) => {}
+                    Ok(false) => return Err("worker_lease_lost"),
+                    Err(_) => return Err("worker_lease_renewal_failed"),
+                }
+            }
+        }
+    }
+}
+
 pub(super) async fn run_worker(db: PgPool) -> anyhow::Result<()> {
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -1654,7 +1717,14 @@ pub(super) async fn run_worker(db: PgPool) -> anyhow::Result<()> {
                     attempt = claim.task.attempt_no,
                     "Worker claimed approved task"
                 );
-                match execute_claimed_task(&db, &http, &claim, &base_url, &model).await {
+                match execute_claimed_task_with_heartbeat(
+                    &db,
+                    &http,
+                    &claim,
+                    &base_url,
+                    &model,
+                    lease_seconds,
+                ).await {
                     Ok(()) => tracing::info!(
                         task_id = %claim.task.id,
                         attempt = claim.task.attempt_no,
@@ -1771,6 +1841,14 @@ mod tests {
         ] {
             assert!(validate_local_model_settings(denied, "qwen2.5-coder:3b").is_err());
         }
+    }
+
+    #[test]
+    fn worker_heartbeat_renews_before_one_third_of_the_lease() {
+        assert_eq!(worker_heartbeat_interval_seconds(5), 1);
+        assert_eq!(worker_heartbeat_interval_seconds(30), 10);
+        assert_eq!(worker_heartbeat_interval_seconds(180), 60);
+        assert_eq!(worker_heartbeat_interval_seconds(600), 200);
     }
 
     #[test]
