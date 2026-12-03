@@ -1168,6 +1168,70 @@ async fn list_audit(State(state): State<AppState>, headers: HeaderMap, Query(que
     Ok(Json(json!(values)))
 }
 
+
+async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
+    // The RLS boundary is ineffective if a worker accidentally connects as a
+    // superuser, BYPASSRLS role, table owner, or unbound login. Fail closed
+    // before starting the queue loop.
+    let safe_identity: bool = sqlx::query_scalar(
+        r#"
+        SELECT
+            EXISTS (
+                SELECT 1
+                FROM pg_roles role
+                WHERE role.rolname = session_user
+                  AND role.rolcanlogin
+                  AND role.rolinherit
+                  AND NOT role.rolsuper
+                  AND NOT role.rolcreatedb
+                  AND NOT role.rolcreaterole
+                  AND NOT role.rolreplication
+                  AND NOT role.rolbypassrls
+            )
+            AND EXISTS (
+                SELECT 1
+                FROM pg_roles worker_group
+                WHERE worker_group.rolname = 'ush_worker'
+                  AND NOT worker_group.rolcanlogin
+                  AND NOT worker_group.rolsuper
+                  AND NOT worker_group.rolcreatedb
+                  AND NOT worker_group.rolcreaterole
+                  AND NOT worker_group.rolreplication
+                  AND NOT worker_group.rolbypassrls
+            )
+            AND current_user = session_user
+            AND pg_has_role(session_user, 'ush_worker', 'MEMBER')
+            AND (
+                SELECT count(*)
+                FROM ush_worker_project_bindings
+                WHERE role_name = session_user::name
+            ) = 1
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class relation
+                JOIN pg_roles owner ON owner.oid = relation.relowner
+                WHERE owner.rolname IN (session_user, 'ush_worker')
+                  AND relation.oid IN (
+                      'ush_tasks'::regclass,
+                      'ush_task_steps'::regclass,
+                      'ush_task_attempts'::regclass,
+                      'ush_task_artifacts'::regclass,
+                      'ush_worker_project_bindings'::regclass
+                  )
+            )
+        "#
+    )
+    .fetch_one(db)
+    .await?;
+
+    if !safe_identity {
+        anyhow::bail!(
+            "worker database identity is not a tenant-bound, least-privilege ush_worker login"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
@@ -1216,6 +1280,7 @@ async fn main() -> anyhow::Result<()> {
                 .acquire_timeout(Duration::from_secs(10))
                 .connect(&worker_database_url)
                 .await?;
+            verify_worker_database_identity(&worker_db).await?;
             tasks::run_worker(worker_db).await?;
             return Ok(());
         }
