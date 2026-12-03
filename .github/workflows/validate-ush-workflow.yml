@@ -1,0 +1,29 @@
+name: validate-ush-workflow
+
+on:
+  push:
+    branches:
+      - fix/ush-worker-tenant-rls-r0-head-20261203
+    paths:
+      - ".github/workflows/universal-service-hub-ci.yml"
+      - ".github/workflows/validate-ush-workflow.yml"
+  pull_request:
+    paths:
+      - ".github/workflows/universal-service-hub-ci.yml"
+      - ".github/workflows/validate-ush-workflow.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Validate workflow syntax and expressions
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/universal-service-hub-ci.yml .github/workflows/validate-ush-workflow.yml
+      - name: Validate YAML parses
+        run: ruby -e 'require "yaml"; YAML.load_file(".github/workflows/universal-service-hub-ci.yml"); YAML.load_file(".github/workflows/validate-ush-workflow.yml")'
