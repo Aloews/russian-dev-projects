@@ -668,6 +668,9 @@ jobs:
                  (SELECT count(*) FROM ush_task_steps) = 2 AND
                  (SELECT count(*) FROM ush_task_attempts) = 1 AND
                  (SELECT count(*) FROM ush_task_artifacts) = 1 AND
+                 has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'UPDATE') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'DELETE') AND
                  (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND
                  (SELECT project_id FROM ush_worker_project_bindings) = 'r0-other-project' AND
                  EXISTS (SELECT 1 FROM ush_task_artifacts WHERE content = 'other tenant artifact')")
