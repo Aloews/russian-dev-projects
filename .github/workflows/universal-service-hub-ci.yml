@@ -589,6 +589,7 @@ jobs:
           USH_E2E_URL="http://127.0.0.1:18001" \
             USH_E2E_PROJECT="r0-smoke-project" \
             USH_E2E_OWNER_TOKEN="$owner_token" \
+            USH_E2E_EXPECTED_MODEL="ush-ci-fixture" \
             python3 scripts/e2e_dev_center.py
           echo "R0 API, PostgreSQL, worker crash-recovery, artifact read-back and Chromium browser E2E passed; model response came from a CI fixture, not real inference."
 
