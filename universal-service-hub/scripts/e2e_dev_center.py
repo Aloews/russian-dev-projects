@@ -22,6 +22,7 @@ def main() -> None:
     project_id = required_env("USH_E2E_PROJECT")
     owner_token = required_env("USH_E2E_OWNER_TOKEN")
     task_title = f"Chromium E2E task {uuid.uuid4()}"
+    artifact_marker = f"USH_E2E_ARTIFACT_{uuid.uuid4().hex}"
     expected_model = os.environ.get("USH_E2E_EXPECTED_MODEL", "").strip()
 
     with sync_playwright() as playwright:
@@ -48,10 +49,12 @@ def main() -> None:
 
             page.locator("#title").fill(task_title)
             page.locator("#description").fill(
-                "Create a bounded Markdown artifact and verify its persisted read-back."
+                "Create a concise Markdown note and save it at artifacts/result.md. "
+                f"Include this exact verification marker on its own line: {artifact_marker}. "
+                "Do not omit, alter or split the marker."
             )
             page.locator("#criteria").fill(
-                "The worker completes the approved task\n"
+                f"The Markdown artifact at artifacts/result.md contains the exact marker {artifact_marker}\n"
                 "The artifact can be read back through the authenticated API"
             )
             page.get_by_role(
@@ -101,15 +104,18 @@ def main() -> None:
             artifact_button.click()
             page.get_by_text("SHA-256", exact=False).wait_for(timeout=15_000)
             page.wait_for_function(
-                "() => Array.from(document.querySelectorAll('#tasks pre'))"
-                ".some(node => node.textContent.includes('R0 worker completed'))",
+                "marker => Array.from(document.querySelectorAll('#tasks pre'))"
+                ".some(node => node.textContent.includes(marker))",
+                arg=artifact_marker,
                 timeout=15_000,
             )
             artifact_text = "\n".join(
                 page.locator("#tasks pre").all_inner_texts()
             )
-            if "R0 worker completed" not in artifact_text:
-                raise AssertionError("Persisted artifact content was not rendered")
+            if artifact_marker not in artifact_text:
+                raise AssertionError(
+                    "The persisted artifact did not contain the exact task marker"
+                )
 
             print(
                 "Chromium Development Center E2E passed: "
