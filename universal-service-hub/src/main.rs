@@ -348,6 +348,52 @@ async fn register_worker_principal(
                    FROM pg_database owned_database
                    WHERE owned_database.datdba = pg_roles.oid
                )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_class accessible_object
+                   WHERE accessible_object.relnamespace NOT IN (
+                           'pg_catalog'::regnamespace,
+                           'information_schema'::regnamespace
+                         )
+                     AND accessible_object.relkind IN ('r', 'p', 'v', 'm', 'f')
+                     AND accessible_object.relname NOT IN (
+                         'ush_tasks', 'ush_task_steps', 'ush_task_attempts',
+                         'ush_task_artifacts', 'ush_worker_principals'
+                     )
+                     AND (
+                         has_table_privilege(pg_roles.rolname, accessible_object.oid, 'SELECT')
+                         OR has_table_privilege(pg_roles.rolname, accessible_object.oid, 'INSERT')
+                         OR has_table_privilege(pg_roles.rolname, accessible_object.oid, 'UPDATE')
+                         OR has_table_privilege(pg_roles.rolname, accessible_object.oid, 'DELETE')
+                         OR has_table_privilege(pg_roles.rolname, accessible_object.oid, 'TRUNCATE')
+                         OR has_table_privilege(pg_roles.rolname, accessible_object.oid, 'REFERENCES')
+                         OR has_table_privilege(pg_roles.rolname, accessible_object.oid, 'TRIGGER')
+                     )
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_class accessible_sequence
+                   WHERE accessible_sequence.relnamespace NOT IN (
+                           'pg_catalog'::regnamespace,
+                           'information_schema'::regnamespace
+                         )
+                     AND accessible_sequence.relkind = 'S'
+                     AND (
+                         has_sequence_privilege(pg_roles.rolname, accessible_sequence.oid, 'USAGE')
+                         OR has_sequence_privilege(pg_roles.rolname, accessible_sequence.oid, 'SELECT')
+                         OR has_sequence_privilege(pg_roles.rolname, accessible_sequence.oid, 'UPDATE')
+                     )
+               )
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM pg_proc privileged_function
+                   WHERE privileged_function.pronamespace NOT IN (
+                           'pg_catalog'::regnamespace,
+                           'information_schema'::regnamespace
+                         )
+                     AND privileged_function.prosecdef
+                     AND has_function_privilege(pg_roles.rolname, privileged_function.oid, 'EXECUTE')
+               )
          )"
     )
     .bind(worker_role)
