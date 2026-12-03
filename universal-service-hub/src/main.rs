@@ -310,7 +310,11 @@ async fn register_worker_principal(
              WHERE rolname = $1
                AND rolcanlogin
                AND NOT rolsuper
+               AND NOT rolcreatedb
+               AND NOT rolcreaterole
+               AND NOT rolreplication
                AND NOT rolbypassrls
+               AND rolinherit
                AND rolname <> 'ush_worker_base'
                AND pg_has_role(rolname, 'ush_worker_base', 'MEMBER')
          )"
