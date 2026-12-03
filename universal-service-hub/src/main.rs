@@ -297,6 +297,7 @@ async fn register_worker_principal(
                AND NOT rolsuper
                AND NOT rolbypassrls
                AND rolname <> 'ush_worker_base'
+               AND pg_has_role(rolname, 'ush_worker_base', 'MEMBER')
          )"
     )
     .bind(worker_role)
