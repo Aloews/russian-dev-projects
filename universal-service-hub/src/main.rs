@@ -12,7 +12,7 @@ use rand::{distr::Alphanumeric, Rng};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{postgres::{PgConnectOptions, PgPoolOptions, PgSslMode}, PgPool, Row};
+use sqlx::{postgres::{PgConnectOptions, PgPoolOptions, PgSslMode}, PgPool, Postgres, Row, Transaction};
 use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
@@ -264,16 +264,87 @@ struct ProjectCreate {
     allowed_provider_ids: Vec<String>,
 }
 
+fn configured_worker_binding() -> anyhow::Result<Option<(String, String)>> {
+    let Some(project_id) = env::var("USH_WORKER_PROJECT_ID").ok() else {
+        return Ok(None);
+    };
+    let worker_role = env::var("USH_WORKER_DB_ROLE")
+        .unwrap_or_else(|_| "ush_worker".to_owned());
+
+    let valid_project = !project_id.is_empty()
+        && project_id.len() <= 80
+        && project_id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    let valid_role = !worker_role.is_empty()
+        && worker_role.len() <= 63
+        && worker_role.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && worker_role.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_project || !valid_role {
+        anyhow::bail!("USH_WORKER_PROJECT_ID or USH_WORKER_DB_ROLE is invalid");
+    }
+    Ok(Some((project_id, worker_role)))
+}
+
+async fn register_worker_principal(
+    transaction: &mut Transaction<'_, Postgres>,
+    worker_role: &str,
+    project_id: &str,
+) -> Result<(), &'static str> {
+    let role_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)"
+    )
+    .bind(worker_role)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(|_| "worker_role_lookup_failed")?;
+    if !role_exists {
+        return Err("worker_database_role_missing");
+    }
+
+    let result = sqlx::query(
+        "INSERT INTO ush_worker_principals (principal_role, project_id, active)
+         VALUES ($1::name, $2, TRUE)
+         ON CONFLICT (principal_role) DO UPDATE
+           SET active = TRUE, updated_at = NOW()
+         WHERE ush_worker_principals.project_id = EXCLUDED.project_id"
+    )
+    .bind(worker_role)
+    .bind(project_id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| "worker_principal_store_failed")?;
+
+    if result.rows_affected() != 1 {
+        return Err("worker_role_already_bound_to_another_project");
+    }
+    Ok(())
+}
+
 async fn create_project(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<ProjectCreate>) -> ApiResult<Json<Value>> {
     let principal = require_admin(&state, &headers).await?;
     if body.id.is_empty() || body.id.len() > 80 || !body.id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) || body.name.trim().is_empty() || body.name.len() > 160 || body.allowed_capabilities.is_empty() || body.allowed_capabilities.len() > 100 || body.allowed_provider_ids.len() > 100 {
         return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid_project"));
     }
+    let mut transaction = state.db.begin().await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "project_create_failed"))?;
     let result = sqlx::query(
         "INSERT INTO projects (id,name,allowed_capabilities,allowed_provider_ids,created_at,updated_at) VALUES ($1,$2,$3,$4,NOW(),NOW()) ON CONFLICT (id) DO NOTHING"
     ).bind(&body.id).bind(&body.name).bind(json!(body.allowed_capabilities.clone())).bind(json!(body.allowed_provider_ids.clone()))
-     .execute(&state.db).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "project_create_failed"))?;
-    if result.rows_affected() == 0 { return Err(ApiError(StatusCode::CONFLICT, "project_exists")); }
+     .execute(&mut *transaction).await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "project_create_failed"))?;
+    if result.rows_affected() == 0 {
+        transaction.rollback().await.ok();
+        return Err(ApiError(StatusCode::CONFLICT, "project_exists"));
+    }
+    let worker_binding = configured_worker_binding()
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "worker_binding_configuration_invalid"))?;
+    if let Some((worker_project, worker_role)) = worker_binding
+        && worker_project == body.id
+    {
+        register_worker_principal(&mut transaction, &worker_role, &body.id)
+            .await
+            .map_err(|_| ApiError(StatusCode::CONFLICT, "worker_principal_binding_failed"))?;
+    }
+    transaction.commit().await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "project_create_failed"))?;
     audit(&state, &principal.actor, "project.create", "project", &body.id, json!({})).await;
     Ok(Json(json!({"id":body.id,"name":body.name,"allowed_capabilities":body.allowed_capabilities,"allowed_provider_ids":body.allowed_provider_ids})))
 }
@@ -1229,6 +1300,25 @@ async fn main() -> anyhow::Result<()> {
     }
     let db = PgPoolOptions::new().max_connections(20).acquire_timeout(Duration::from_secs(10)).connect(&database_url).await?;
     sqlx::migrate!("./rust-migrations").run(&db).await?;
+
+    if let Some((worker_project, worker_role)) = configured_worker_binding()? {
+        let project_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)"
+        )
+        .bind(&worker_project)
+        .fetch_one(&db)
+        .await?;
+        if project_exists {
+            let mut transaction = db.begin().await?;
+            register_worker_principal(&mut transaction, &worker_role, &worker_project)
+                .await
+                .map_err(|error| anyhow::anyhow!(error))?;
+            transaction.commit().await?;
+            info!(worker_role, worker_project, "Worker login is bound to one project by database policy");
+        } else {
+            info!(worker_role, worker_project, "Worker project does not exist yet; binding will be created atomically with that project");
+        }
+    }
 
     let admin_token = env::var("USH_API_TOKEN")?;
     if admin_token.len() < 32 { anyhow::bail!("USH_API_TOKEN must contain at least 32 characters"); }
