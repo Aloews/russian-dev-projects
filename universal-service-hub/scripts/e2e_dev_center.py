@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 import uuid
 
@@ -98,10 +97,14 @@ def main() -> None:
                     "Local worker did not complete the browser-created task within 120s"
                 )
 
-            artifact_buttons = task_card.get_by_role(
-                "button", name=re.compile(r"^Open artifacts/")
-            )
-            if artifact_buttons.count() < 1:
+            artifact_buttons = task_card.locator("button")
+            artifact_button = None
+            for index in range(artifact_buttons.count()):
+                candidate = artifact_buttons.nth(index)
+                if candidate.inner_text().strip().startswith("Open artifacts/"):
+                    artifact_button = candidate
+                    break
+            if artifact_button is None:
                 raise AssertionError(
                     "The completed task has no persisted artifact under artifacts/: "
                     + task_card.inner_text()
@@ -109,7 +112,6 @@ def main() -> None:
             # Use the path returned by the worker, then inspect only the newly
             # appended artifact preview. The earlier plan preview includes the
             # requested marker and must never satisfy the artifact assertion.
-            artifact_button = artifact_buttons.first
             artifact_path = artifact_button.inner_text().removeprefix("Open ")
             if not artifact_path.startswith("artifacts/"):
                 raise AssertionError(
