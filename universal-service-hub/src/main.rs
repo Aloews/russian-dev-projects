@@ -1316,7 +1316,7 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
                       column_row.attname, 'UPDATE'
                   )
             )
-            AND has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'SELECT')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'SELECT')
             AND has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'INSERT')
             AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'UPDATE')
             AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'DELETE')
