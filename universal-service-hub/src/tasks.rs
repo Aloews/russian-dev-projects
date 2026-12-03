@@ -1565,7 +1565,7 @@ async fn fail_claimed_task(
         return Ok(());
     }
 
-    sqlx::query(
+    let attempt_update = sqlx::query(
         "UPDATE ush_task_attempts
          SET status = 'failed', error_code = $1, completed_at = NOW()
          WHERE id = $2
@@ -1583,6 +1583,11 @@ async fn fail_claimed_task(
     .bind(claim.task.attempt_no)
     .execute(&mut *transaction)
     .await?;
+
+    if attempt_update.rows_affected() != 1 {
+        transaction.rollback().await?;
+        return Ok(());
+    }
 
     sqlx::query(
         "UPDATE ush_task_steps
