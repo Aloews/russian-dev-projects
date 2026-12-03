@@ -127,21 +127,21 @@ jobs:
         run: |
           bash -n scripts/dev-up.sh scripts/dev-down.sh
           docker compose --env-file .env.example -f compose.yml config -q
-          python3 - <<'PY'
-          import yaml
+          ruby - <<'RUBY'
+          require "yaml"
 
-          config = yaml.safe_load(open("compose.yml", encoding="utf-8"))
-          services = config["services"]
-          worker = services["worker"]
-          assert "USH_API_TOKEN" not in worker["environment"]
-          assert worker["read_only"] is True
-          assert worker["cap_drop"] == ["ALL"]
-          assert "no-new-privileges:true" in worker["security_opt"]
-          assert worker["networks"] == ["ush-internal"]
-          assert config["networks"]["ush-internal"]["internal"] is True
-          assert services["postgres"]["networks"] == ["ush-internal"]
-          assert set(services["ollama"]["networks"]) == {"default", "ush-internal"}
-          PY
+          config = YAML.load_file("compose.yml")
+          services = config.fetch("services")
+          worker = services.fetch("worker")
+          raise "worker receives root API token" if worker.fetch("environment").key?("USH_API_TOKEN")
+          raise "worker must be read-only" unless worker.fetch("read_only") == true
+          raise "worker must drop every Linux capability" unless worker.fetch("cap_drop") == ["ALL"]
+          raise "worker must set no-new-privileges" unless worker.fetch("security_opt").include?("no-new-privileges:true")
+          raise "worker must join only the internal network" unless worker.fetch("networks") == ["ush-internal"]
+          raise "worker network must be internal" unless config.fetch("networks").fetch("ush-internal").fetch("internal") == true
+          raise "Postgres must be internal" unless services.fetch("postgres").fetch("networks") == ["ush-internal"]
+          raise "Ollama must be attached to the local control network" unless services.fetch("ollama").fetch("networks").sort == ["default", "ush-internal"]
+          RUBY
       - name: Local Compose runtime startup smoke
         run: |
           set -eu
