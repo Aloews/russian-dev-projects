@@ -262,8 +262,29 @@ BEGIN
         RAISE EXCEPTION 'worker B must read its own artifact';
     END IF;
 END
-$$;
+$;
 
+-- Revocation check: a disabled login mapping hides its own principal and all
+-- task payloads. Reactivation is performed only by the owner after the test.
+RESET SESSION AUTHORIZATION;
+UPDATE public.ush_worker_principals
+   SET active = FALSE, updated_at = NOW()
+ WHERE principal_role = 'ush_worker';
+
+SET SESSION AUTHORIZATION ush_worker;
+DO $
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.ush_worker_principals)
+       OR EXISTS (SELECT 1 FROM public.ush_tasks) THEN
+        RAISE EXCEPTION 'inactive worker principal retained tenant visibility';
+    END IF;
+END
+$;
+
+RESET SESSION AUTHORIZATION;
+UPDATE public.ush_worker_principals
+   SET active = TRUE, updated_at = NOW()
+ WHERE principal_role = 'ush_worker';
 
 -- Negative control: deliberately add a permissive SELECT policy. The worker A
 -- assertion must now observe B's seeded task, proving the test detects a
