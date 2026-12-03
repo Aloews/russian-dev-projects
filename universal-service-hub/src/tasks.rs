@@ -13,7 +13,7 @@ use sqlx::{postgres::PgRow, PgPool, Row};
 use url::Url;
 use uuid::Uuid;
 
-use super::{audit, require_project_owner_or_admin, ApiError, ApiResult, AppState, Principal};
+use super::{audit, authenticate, ApiError, ApiResult, AppState, Principal};
 
 const MAX_TITLE_BYTES: usize = 160;
 const MAX_DESCRIPTION_BYTES: usize = 12_000;
@@ -182,7 +182,16 @@ async fn require_task_project(
     headers: &axum::http::HeaderMap,
     project_id: &str,
 ) -> ApiResult<Principal> {
-    let principal = require_project_owner_or_admin(state, headers, project_id).await?;
+    let principal = authenticate(state, headers).await?;
+    if principal.admin
+        || principal.role != "owner"
+        || principal.project_id.as_deref() != Some(project_id)
+    {
+        return Err(ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            "project_owner_required",
+        ));
+    }
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1)"
     )
