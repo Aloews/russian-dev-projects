@@ -167,8 +167,19 @@ jq -e '.status == "approved" and .budget.currency == "USD" and .budget.max_spend
     exit 1
   }
 
+worker_role="ush_worker_real"
+docker run --rm --network host \
+  -e PGPASSWORD=ush-test-password \
+  -v "$PWD/scripts/provision-worker-tenant-role.sql:/provision-worker-tenant-role.sql:ro" \
+  postgres:16 psql -h 127.0.0.1 -U ush -d ush_test \
+    -v ON_ERROR_STOP=1 \
+    -v worker_password="$USH_WORKER_DB_PASSWORD" \
+    -v worker_role="$worker_role" \
+    -v worker_project_id="$project_id" \
+    -f /provision-worker-tenant-role.sql
+
 docker run -d --name "$worker_container" --network host \
-  -e USH_WORKER_DATABASE_URL="postgres://ush_worker:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
+  -e USH_WORKER_DATABASE_URL="postgres://$worker_role:$USH_WORKER_DB_PASSWORD@127.0.0.1:5432/ush_test" \
   -e USH_LOCAL_MODEL_URL="http://127.0.0.1:11434" \
   -e USH_LOCAL_MODEL_NAME="$model" \
   -e USH_WORKER_LEASE_SECONDS=180 \
