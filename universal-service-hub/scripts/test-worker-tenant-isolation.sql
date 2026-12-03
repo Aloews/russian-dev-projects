@@ -24,14 +24,15 @@ ON CONFLICT (principal_role) DO UPDATE
 INSERT INTO public.ush_tasks (
     id, project_id, title, description, acceptance_criteria, status,
     idempotency_key, payload_hash, plan_summary, planner_model, planned_at,
-    budget_cap_micros, budget_currency, budget_approved_at, budget_approved_by, created_by
+    budget_cap_micros, budget_currency, budget_approved_at, budget_approved_by, created_by,
+    attempt_count, lease_owner, lease_token, lease_expires_at
 ) VALUES (
     '00000000-0000-0000-0000-0000000000b1',
     'r0-other-project',
     'Private project B task',
     'This payload must never be visible to project A worker.',
     '["Only project B may read this task."]'::jsonb,
-    'approved',
+    'running',
     'tenant-isolation-seed-b',
     repeat('a', 64),
     'A private approved task plan.',
@@ -41,7 +42,11 @@ INSERT INTO public.ush_tasks (
     'USD',
     NOW(),
     'ci',
-    'ci'
+    'ci',
+    1,
+    'worker-b-seed',
+    '00000000-0000-0000-0000-0000000000b3',
+    NOW() + INTERVAL '5 minutes'
 );
 
 INSERT INTO public.ush_task_steps (
@@ -66,11 +71,11 @@ INSERT INTO public.ush_task_attempts (
     1,
     'worker-b-seed',
     '00000000-0000-0000-0000-0000000000b3',
-    'failed',
+    'running',
     1,
     NOW(),
-    NOW(),
-    'seeded_for_isolation_test'
+    NULL,
+    NULL
 );
 
 INSERT INTO public.ush_task_artifacts (
@@ -161,17 +166,35 @@ BEGIN
         RAISE EXCEPTION 'worker A read child rows belonging to project B';
     END IF;
 
+    -- Forged heartbeat for B with the real B project/owner/token tuple.
     UPDATE public.ush_tasks
        SET lease_expires_at = NOW() + INTERVAL '1 minute'
-     WHERE id = '00000000-0000-0000-0000-0000000000b1';
+     WHERE id = '00000000-0000-0000-0000-0000000000b1'
+       AND project_id = 'r0-other-project'
+       AND status = 'running'
+       AND lease_owner = 'worker-b-seed'
+       AND lease_token = '00000000-0000-0000-0000-0000000000b3'
+       AND attempt_count = 1
+       AND lease_expires_at > NOW();
     GET DIAGNOSTICS affected_count = ROW_COUNT;
     IF affected_count <> 0 THEN
         RAISE EXCEPTION 'worker A renewed project B lease';
     END IF;
 
+    -- Forged failure/lease completion with the full valid B lease tuple.
     UPDATE public.ush_tasks
-       SET status = 'failed'
-     WHERE id = '00000000-0000-0000-0000-0000000000b1';
+       SET status = 'failed',
+           completed_at = NOW(),
+           lease_owner = NULL,
+           lease_token = NULL,
+           lease_expires_at = NULL
+     WHERE id = '00000000-0000-0000-0000-0000000000b1'
+       AND project_id = 'r0-other-project'
+       AND status = 'running'
+       AND lease_owner = 'worker-b-seed'
+       AND lease_token = '00000000-0000-0000-0000-0000000000b3'
+       AND attempt_count = 1
+       AND lease_expires_at > NOW();
     GET DIAGNOSTICS affected_count = ROW_COUNT;
     IF affected_count <> 0 THEN
         RAISE EXCEPTION 'worker A completed/failed project B task';
