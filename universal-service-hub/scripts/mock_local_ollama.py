@@ -5,6 +5,7 @@ http_server = __import__(
     fromlist=["BaseHTTPRequestHandler", "ThreadingHTTPServer"],
 )
 time_module = __import__("time")
+import re
 WORKER_ATTEMPT_ONE_SEEN = False
 
 PLAN_CONTENT = (
@@ -66,6 +67,13 @@ class Handler(http_server.BaseHTTPRequestHandler):
                 # the lease once and still complete, proving heartbeat renewal.
                 time_module.sleep(7)
             response_content = EXECUTION_CONTENT
+            marker_match = re.search(rb"USH_E2E_ARTIFACT_[a-f0-9]{32}", request_body)
+            if marker_match:
+                marker = marker_match.group(0).decode("ascii")
+                response_content = response_content.replace(
+                    "R0 worker completed and persisted this artifact.",
+                    f"R0 worker completed and persisted this artifact.\\\\n\\\\n{marker}",
+                )
         else:
             response_content = PLAN_CONTENT
         escaped = response_content.replace("\\", "\\\\").replace('"', '\\"')
