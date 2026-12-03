@@ -7,15 +7,8 @@
 -- The API/migration owner remains the table owner and can manage all tenants.
 -- Worker logins are members of a non-login role and never own these tables.
 
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ush_worker_base') THEN
-        CREATE ROLE ush_worker_base
-            NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-    END IF;
-END
-$$;
-
+-- ush_worker_base is created outside the SQLx transaction by
+-- scripts/provision-worker-role.sql before the API starts.
 ALTER ROLE ush_worker_base
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 
