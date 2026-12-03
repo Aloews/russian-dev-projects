@@ -1358,7 +1358,7 @@ async fn list_audit(State(state): State<AppState>, headers: HeaderMap, Query(que
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if env::args().nth(1).as_deref() == Some("--healthcheck") {
         let database_url = env::var("USH_DATABASE_URL")
             .or_else(|_| env::var("USH_WORKER_DATABASE_URL"))?;
@@ -1530,7 +1530,18 @@ async fn main() -> anyhow::Result<()> {
 }
 
 
-#[cfg(test)]
+#[test]
+    fn tls_provider_prioritizes_hybrid_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let first_group = provider
+            .kx_groups
+            .first()
+            .expect("AWS-LC provider must expose at least one key-exchange group")
+            .name();
+        assert_eq!(format!("{first_group:?}"), "X25519MLKEM768");
+    }
+
+    #[cfg(test)]
 mod tests {
     use super::*;
 
