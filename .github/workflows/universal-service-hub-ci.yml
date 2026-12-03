@@ -199,6 +199,7 @@ jobs:
                 AND has_table_privilege('ush_worker','ush_worker_principals','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_worker_principals','INSERT')
                 AND NOT (SELECT rolbypassrls FROM pg_roles WHERE rolname = 'ush_worker')
+                AND pg_has_role('ush_worker', 'ush_worker_base', 'MEMBER')
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_tasks'::regclass)
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_steps'::regclass)
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.ush_task_attempts'::regclass)
