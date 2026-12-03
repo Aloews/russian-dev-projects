@@ -569,8 +569,8 @@ jobs:
           printf '%s' "$artifact" \
             | jq -e '.content | contains("R0 worker completed")' >/dev/null
           artifact_sha=$(printf '%s' "$artifact" | jq -r '.sha256')
-          artifact_content=$(printf '%s' "$artifact" | jq -r '.content')
-          actual_sha=$(printf '%s' "$artifact_content" | sha256sum | cut -d' ' -f1)
+          # jq -r appends a newline; stream the decoded JSON string bytes unchanged.
+          actual_sha=$(printf '%s' "$artifact" | jq -j '.content' | sha256sum | cut -d' ' -f1)
           test "$artifact_sha" = "$actual_sha"
 
           docker restart ush-r0-smoke >/dev/null
