@@ -42,7 +42,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -108,6 +108,10 @@ jobs:
           cache-dependency-path: universal-service-hub/pyproject.toml
       - name: Install
         run: pip install -e ".[dev]"
+      - name: Install Chromium for live Development Center E2E
+        run: |
+          pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
       - name: Ruff
         run: ruff check app tests migrations scripts
       - name: Migration smoke test
@@ -582,7 +586,11 @@ jobs:
             -H "Authorization: Bearer $other_token" \
             "http://127.0.0.1:18001/v1/projects/r0-smoke-project/tasks/$task_id/artifacts/$artifact_id")
           test "$artifact_cross_project" = "403"
-          echo "R0 API, PostgreSQL, worker crash-recovery and artifact read-back smoke passed; model response came from a CI fixture, not real inference."
+          USH_E2E_URL="http://127.0.0.1:18001" \
+            USH_E2E_PROJECT="r0-smoke-project" \
+            USH_E2E_OWNER_TOKEN="$owner_token" \
+            python3 scripts/e2e_dev_center.py
+          echo "R0 API, PostgreSQL, worker crash-recovery, artifact read-back and Chromium browser E2E passed; model response came from a CI fixture, not real inference."
 
       - name: Real local Qwen structured-plan and worker smoke
         env:
