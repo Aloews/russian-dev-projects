@@ -1,4 +1,5 @@
 FROM rust:1.88-bookworm AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends cmake perl && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 ENV CARGO_NET_RETRY=2 CARGO_HTTP_TIMEOUT=60 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
 COPY Cargo.toml ./
