@@ -284,7 +284,7 @@ $$;
 
 RESET SESSION AUTHORIZATION;
 
-DO $
+DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM public.ush_tasks
@@ -297,7 +297,7 @@ BEGIN
         RAISE EXCEPTION 'project B task was mutated by worker A';
     END IF;
 END
-$;
+$$;
 
 SET SESSION AUTHORIZATION ush_worker_other;
 
@@ -336,7 +336,7 @@ BEGIN
         RAISE EXCEPTION 'worker B must read its own artifact';
     END IF;
 END
-$;
+$$;
 
 -- Revocation check: a disabled login mapping hides its own principal and all
 -- task payloads. Reactivation is performed only by the owner after the test.
@@ -346,14 +346,14 @@ UPDATE public.ush_worker_principals
  WHERE principal_role = 'ush_worker';
 
 SET SESSION AUTHORIZATION ush_worker;
-DO $
+DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM public.ush_worker_principals)
        OR EXISTS (SELECT 1 FROM public.ush_tasks) THEN
         RAISE EXCEPTION 'inactive worker principal retained tenant visibility';
     END IF;
 END
-$;
+$$;
 
 RESET SESSION AUTHORIZATION;
 UPDATE public.ush_worker_principals
