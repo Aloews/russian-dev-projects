@@ -1201,12 +1201,67 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
             )
             AND current_user = session_user
             AND pg_has_role(session_user, 'ush_worker', 'MEMBER')
-            AND NOT has_schema_privilege(session_user, 'public', 'CREATE')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_auth_members membership
+                JOIN pg_roles worker_login ON worker_login.oid = membership.member
+                JOIN pg_roles granted_role ON granted_role.oid = membership.roleid
+                WHERE worker_login.rolname = session_user
+                  AND granted_role.rolname <> 'ush_worker'
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_auth_members membership
+                JOIN pg_roles worker_group ON worker_group.oid = membership.member
+                WHERE worker_group.rolname = 'ush_worker'
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_namespace accessible_schema
+                WHERE accessible_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND has_schema_privilege(session_user, accessible_schema.oid, 'CREATE')
+            )
+            AND NOT has_database_privilege(session_user, current_database(), 'CREATE')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class accessible_object
+                JOIN pg_namespace object_schema ON object_schema.oid = accessible_object.relnamespace
+                WHERE object_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND accessible_object.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND accessible_object.oid NOT IN (
+                      'ush_tasks'::regclass,
+                      'ush_task_steps'::regclass,
+                      'ush_task_attempts'::regclass,
+                      'ush_task_artifacts'::regclass,
+                      'ush_worker_project_bindings'::regclass
+                  )
+                  AND (
+                      has_table_privilege(session_user, accessible_object.oid, 'SELECT')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'INSERT')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'UPDATE')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'DELETE')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'TRUNCATE')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'REFERENCES')
+                      OR has_table_privilege(session_user, accessible_object.oid, 'TRIGGER')
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_class accessible_sequence
+                JOIN pg_namespace sequence_schema ON sequence_schema.oid = accessible_sequence.relnamespace
+                WHERE sequence_schema.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND accessible_sequence.relkind = 'S'
+                  AND (
+                      has_sequence_privilege(session_user, accessible_sequence.oid, 'USAGE')
+                      OR has_sequence_privilege(session_user, accessible_sequence.oid, 'SELECT')
+                      OR has_sequence_privilege(session_user, accessible_sequence.oid, 'UPDATE')
+                  )
+            )
             AND NOT EXISTS (
                 SELECT 1
                 FROM pg_proc routine
                 JOIN pg_namespace routine_schema ON routine_schema.oid = routine.pronamespace
-                WHERE routine_schema.nspname = 'public'
+                WHERE routine_schema.nspname NOT IN ('pg_catalog', 'information_schema')
                   AND routine.prosecdef
                   AND has_function_privilege(session_user, routine.oid, 'EXECUTE')
             )
@@ -1248,6 +1303,7 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
                 FROM pg_policies
                 WHERE schemaname = 'public'
                   AND permissive = 'RESTRICTIVE'
+                  AND roles @> ARRAY['ush_worker'::name]
                   AND policyname IN (
                       'ush_tasks_worker_project_scope',
                       'ush_task_steps_worker_project_scope',
@@ -1255,6 +1311,62 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
                       'ush_task_artifacts_worker_project_scope',
                       'ush_worker_binding_select_self'
                   )
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_tasks'
+                  AND policyname = 'ush_tasks_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%session_user%'
+                  AND qual ILIKE '%ush_worker_project_bindings%'
+                  AND qual ILIKE '%project_id%'
+                  AND with_check ILIKE '%session_user%'
+                  AND with_check ILIKE '%ush_worker_project_bindings%'
+                  AND with_check ILIKE '%project_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_task_steps'
+                  AND policyname = 'ush_task_steps_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%ush_tasks%'
+                  AND qual ILIKE '%task_id%'
+                  AND with_check ILIKE '%ush_tasks%'
+                  AND with_check ILIKE '%task_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_task_attempts'
+                  AND policyname = 'ush_task_attempts_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%ush_tasks%'
+                  AND qual ILIKE '%task_id%'
+                  AND with_check ILIKE '%ush_tasks%'
+                  AND with_check ILIKE '%task_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_task_artifacts'
+                  AND policyname = 'ush_task_artifacts_worker_project_scope'
+                  AND permissive = 'RESTRICTIVE'
+                  AND qual ILIKE '%ush_tasks%'
+                  AND qual ILIKE '%task_id%'
+                  AND with_check ILIKE '%ush_tasks%'
+                  AND with_check ILIKE '%task_id%'
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'ush_worker_project_bindings'
+                  AND policyname = 'ush_worker_binding_select_self'
+                  AND permissive = 'RESTRICTIVE'
+                  AND roles @> ARRAY['ush_worker'::name]
+                  AND qual ILIKE '%session_user%'
+                  AND qual ILIKE '%role_name%'
             )
             AND NOT EXISTS (
                 SELECT 1
