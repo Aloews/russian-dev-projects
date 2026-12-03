@@ -37,7 +37,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Keep immutable candidate runs independent; a slow model probe must not block a newer SHA.
+  # Each immutable candidate gets its own run slot; duplicate runs for the same
+  # SHA can be cancelled without a stale model probe blocking newer candidates.
   group: universal-service-hub-${{ github.event.pull_request.head.ref || github.ref_name }}-${{ github.sha }}
   cancel-in-progress: true
 
@@ -200,12 +201,12 @@ jobs:
                 AND has_table_privilege('ush_worker','ush_task_attempts','SELECT')
                 AND has_table_privilege('ush_worker','ush_task_attempts','INSERT')
                 AND has_table_privilege('ush_worker','ush_task_artifacts','INSERT')
+                AND NOT has_table_privilege('ush_worker','ush_task_artifacts','SELECT')
                 AND has_table_privilege('ush_worker','ush_worker_project_bindings','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_worker_project_bindings','INSERT')
                 AND NOT has_table_privilege('ush_worker','providers','SELECT')
                 AND NOT has_table_privilege('ush_worker','audit_events','SELECT')
                 AND NOT has_table_privilege('ush_worker','ush_task_artifacts','DELETE')
-                AND NOT has_table_privilege('ush_worker','ush_task_artifacts','SELECT')
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_tasks'::regclass)
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_steps'::regclass)
                 AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'ush_task_attempts'::regclass)
@@ -668,6 +669,8 @@ jobs:
                  (SELECT count(*) FROM ush_task_steps) = 2 AND
                  (SELECT count(*) FROM ush_task_attempts) = 1 AND
                  NOT has_table_privilege(session_user, 'ush_task_artifacts', 'SELECT') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'UPDATE') AND
+                 NOT has_table_privilege(session_user, 'ush_task_artifacts', 'DELETE') AND
                  (SELECT count(*) FROM ush_worker_project_bindings) = 1 AND
                  (SELECT project_id FROM ush_worker_project_bindings) = 'r0-other-project'")
           test "$worker_b_scope" = "t"

@@ -1234,6 +1234,102 @@ async fn verify_worker_database_identity(db: &PgPool) -> anyhow::Result<()> {
             )
             AND NOT has_database_privilege(session_user, current_database(), 'CREATE')
             AND NOT has_database_privilege(session_user, current_database(), 'TEMPORARY')
+            -- The worker's writable surface is intentionally exact. Column-level
+            -- UPDATE is allowed only for lease/attempt state; broad table UPDATE
+            -- grants are rejected because they also expose forbidden columns.
+            AND has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'SELECT')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'status', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'attempt_count', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'lease_owner', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'lease_token', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'lease_expires_at', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'next_attempt_at', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'actual_cost_micros', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'completed_at', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'execution_summary', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_tasks'::regclass, 'updated_at', 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_tasks'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute column_row
+                WHERE column_row.attrelid = 'public.ush_tasks'::regclass
+                  AND column_row.attnum > 0
+                  AND NOT column_row.attisdropped
+                  AND column_row.attname <> ALL (ARRAY[
+                      'status','attempt_count','lease_owner','lease_token',
+                      'lease_expires_at','next_attempt_at','actual_cost_micros',
+                      'completed_at','execution_summary','updated_at'
+                  ]::name[])
+                  AND has_column_privilege(
+                      session_user, 'public.ush_tasks'::regclass,
+                      column_row.attname, 'UPDATE'
+                  )
+            )
+            AND has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'SELECT')
+            AND has_column_privilege(session_user, 'public.ush_task_steps'::regclass, 'status', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_steps'::regclass, 'result_summary', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_steps'::regclass, 'updated_at', 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_steps'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute column_row
+                WHERE column_row.attrelid = 'public.ush_task_steps'::regclass
+                  AND column_row.attnum > 0
+                  AND NOT column_row.attisdropped
+                  AND column_row.attname <> ALL (ARRAY[
+                      'status','result_summary','updated_at'
+                  ]::name[])
+                  AND has_column_privilege(
+                      session_user, 'public.ush_task_steps'::regclass,
+                      column_row.attname, 'UPDATE'
+                  )
+            )
+            AND has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'SELECT')
+            AND has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'INSERT')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'status', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'error_code', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'artifact_count', 'UPDATE')
+            AND has_column_privilege(session_user, 'public.ush_task_attempts'::regclass, 'completed_at', 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_attempts'::regclass, 'TRIGGER')
+            AND NOT EXISTS (
+                SELECT 1
+                FROM pg_attribute column_row
+                WHERE column_row.attrelid = 'public.ush_task_attempts'::regclass
+                  AND column_row.attnum > 0
+                  AND NOT column_row.attisdropped
+                  AND column_row.attname <> ALL (ARRAY[
+                      'status','error_code','artifact_count','completed_at'
+                  ]::name[])
+                  AND has_column_privilege(
+                      session_user, 'public.ush_task_attempts'::regclass,
+                      column_row.attname, 'UPDATE'
+                  )
+            )
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'SELECT')
+            AND has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_task_artifacts'::regclass, 'TRIGGER')
+            AND has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'SELECT')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'INSERT')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'UPDATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'DELETE')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'TRUNCATE')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'REFERENCES')
+            AND NOT has_table_privilege(session_user, 'public.ush_worker_project_bindings'::regclass, 'TRIGGER')
             AND NOT EXISTS (
                 SELECT 1
                 FROM pg_class accessible_object
