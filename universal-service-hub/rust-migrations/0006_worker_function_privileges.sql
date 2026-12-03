@@ -6,14 +6,14 @@
 
 -- Temporary tables can shadow unqualified application relations in a worker
 -- session. The worker has no SQL-templating feature and does not need TEMP.
-DO $
+DO $$
 BEGIN
     EXECUTE format(
         'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC, ush_worker',
         current_database()
     );
 END
-$;
+$$;
 
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, ush_worker;
 
